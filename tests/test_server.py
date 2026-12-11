@@ -35,6 +35,11 @@ def remote(tmp_path: Path) -> Path:
     return remotes
 
 
+def _write(path: Path, data: bytes) -> Path:
+    path.write_bytes(data)
+    return path
+
+
 def test_stdio_roundtrip(remote: Path, tmp_path: Path):
     params = StdioServerParameters(
         command=sys.executable, args=["-m", "overleaf_mcp"],
@@ -64,5 +69,22 @@ def test_stdio_roundtrip(remote: Path, tmp_path: Path):
                 assert not res.is_error and json.loads(res.content[0].text)["pushed"] is True
                 res = await call("read_file", project="doc", path="../../etc/passwd")
                 assert res.is_error and "escapes" in res.content[0].text
+
+                # view_page returns a caption plus a real image block.
+                import base64, io
+                from PIL import Image as PILImage
+                buf = io.BytesIO()
+                PILImage.new("RGB", (40, 20), "red").save(buf, format="PNG")
+                await call("import_file", project="doc", source_path=str(_write(tmp_path / "r.png", buf.getvalue())),
+                           dest="figures/r.png")
+                res = await call("view_page", project="doc", path="figures/r.png")
+                assert not res.is_error, res
+                assert [c.type for c in res.content] == ["text", "image"]
+                assert res.content[1].mime_type == "image/png"
+                img = PILImage.open(io.BytesIO(base64.b64decode(res.content[1].data)))
+                assert img.size == (40, 20)
+
+                prompts = {p.name for p in (await s.list_prompts()).prompts}
+                assert "presubmission_check" in prompts
 
     anyio.run(go)

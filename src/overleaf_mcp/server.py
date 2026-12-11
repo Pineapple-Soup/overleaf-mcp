@@ -6,7 +6,7 @@ import functools
 import inspect
 from typing import Any, Callable
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
@@ -90,6 +90,13 @@ def build_server(config: Config | None = None) -> MCPServer:
         """Delete the local clone (the Overleaf project is untouched). Refuses if there is
         unpushed work unless force=true."""
         return ws.remove_local_clone(project, force)
+
+    @tool(REMOTE_READ)
+    def check_setup(project: str | None = None) -> dict:
+        """Diagnose problems: git installed, Overleaf token set and working (tested against
+        project, or the first cloned one), LaTeX available, workspace writable. Use when
+        anything fails to connect or on first use."""
+        return ws.check_setup(project)
 
     # ------------------------------------------------------------- files
     @tool(READ)
@@ -196,6 +203,15 @@ def build_server(config: Config | None = None) -> MCPServer:
         Rejects keys that already exist. bib_file defaults to the one the document uses."""
         return ws.add_bib_entry(project, entry, bib_file)
 
+    @tool(READ)
+    def view_page(project: str, path: str | None = None, page: int = 1,
+                  main_file: str | None = None, max_width: int = 1400) -> list:
+        """Look at a rendered page: by default a page of the last compiled PDF (call compile
+        first); with path, a page of a PDF figure or an image file in the project. Use it to
+        check layout, figures, tables and equations visually."""
+        rendered, label = ws.view_page(project, path, page, main_file, max_width)
+        return [label, Image(data=rendered.data, format=rendered.format)]
+
     @tool(LOCAL_WRITE)
     def compile(project: str, main_file: str | None = None, engine: str = "auto") -> dict:
         """Compile the document locally and report errors and warnings with file and line.
@@ -276,6 +292,62 @@ def build_server(config: Config | None = None) -> MCPServer:
     def push_mirror(project: str) -> dict:
         """Push the current branch and all checkpoints to the mirror remote."""
         return ws.push_mirror(project)
+
+    # ------------------------------------------------------------- prompts
+    @mcp.prompt(title="Proofread a section")
+    def proofread(project: str, section: str) -> str:
+        """Proofread one section for grammar, clarity and LaTeX issues."""
+        return (
+            f"Proofread the section \"{section}\" of the Overleaf project \"{project}\".\n\n"
+            "1. Call sync, then read_section to read it.\n"
+            "2. Fix spelling, grammar, clarity and consistency. Keep the author's voice and "
+            "meaning; don't rewrite content or change technical claims.\n"
+            "3. Preserve LaTeX: commands, labels, citations, math and comments stay intact.\n"
+            "4. Apply the changes with multi_edit, then show me diff with word_diff=true and a "
+            "short summary of what changed and why.\n"
+            "5. Don't commit or push until I approve."
+        )
+
+    @mcp.prompt(title="Fix compile errors")
+    def fix_compile_errors(project: str) -> str:
+        """Compile the project and fix the LaTeX errors it reports."""
+        return (
+            f"Make the Overleaf project \"{project}\" compile cleanly.\n\n"
+            "1. Call sync, then check_document and compile.\n"
+            "2. For each error, read the lines around it and fix the cause (not just the "
+            "symptom). If compile is unavailable (no TeX installed), fix what check_document "
+            "reports instead.\n"
+            "3. Re-run until there are no errors; mention remaining warnings that matter "
+            "(undefined references, missing figures).\n"
+            "4. Show me the diff and summarize each fix. Don't push until I approve."
+        )
+
+    @mcp.prompt(title="Review collaborators' changes")
+    def review_changes(project: str) -> str:
+        """Summarize what collaborators changed on Overleaf since the last sync."""
+        return (
+            f"Review what changed in the Overleaf project \"{project}\" since my last sync.\n\n"
+            "1. Call sync and use its incoming_commits and changed_files.\n"
+            "2. If something changed, show the changes with diff from the pre-sync commit to "
+            "HEAD (word_diff=true).\n"
+            "3. Summarize by author and by section: what was added, removed or rewritten, and "
+            "anything that looks broken (check_document helps).\n"
+            "If nothing changed, just say so."
+        )
+
+    @mcp.prompt(title="Pre-submission check")
+    def presubmission_check(project: str) -> str:
+        """Check a paper is ready to submit: references, citations, figures, length."""
+        return (
+            f"Do a pre-submission check of the Overleaf project \"{project}\".\n\n"
+            "1. Call sync and status (flag uncommitted or unpushed work).\n"
+            "2. check_document with include_info=true: report every error and warning, and list "
+            "unused labels and uncited entries.\n"
+            "3. word_count: report the total, the abstract and the longest sections.\n"
+            "4. compile if available and report errors, undefined references and overfull "
+            "boxes; use view_page on pages with figures or tables to check they look right.\n"
+            "5. End with a short checklist of what to fix. Don't change any files."
+        )
 
     return mcp
 

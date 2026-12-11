@@ -15,7 +15,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import analysis, bibtex, latex, textio
+from . import __version__, analysis, bibtex, latex, textio, visual
 from .config import Config
 from .gitops import Git, GitError
 
@@ -472,6 +472,106 @@ class Workspace:
                 "note": None if target in targets else
                 "This .bib file is not referenced by the document yet."}
 
+    @_locked
+    def view_page(self, project: str, path: str | None = None, page: int = 1,
+                  main_file: str | None = None, max_width: int = 1400) -> tuple[visual.Rendered, str]:
+        """Render a page of the compiled PDF, or of a PDF/image file in the project."""
+        pid, root = self.resolve(project)
+        max_width = max(300, min(int(max_width), 2400))
+        try:
+            if path is None:
+                main = self._main_file(root, main_file)
+                pdf = self.build_root / pid / f"{Path(main).stem}.pdf"
+                if not pdf.exists():
+                    raise WorkspaceError("No compiled PDF yet. Call compile first, or pass path to "
+                                         "view a PDF or image file in the project.")
+                out = visual.render_pdf_page(pdf, page, max_width)
+                label = f"Compiled {pdf.name}, page {out.page} of {out.pages}"
+            else:
+                p = self._safe_path(root, path, must_exist=True)
+                ext = p.suffix.lower()
+                if ext == ".pdf":
+                    out = visual.render_pdf_page(p, page, max_width)
+                    label = f"{path}, page {out.page} of {out.pages}"
+                elif ext in visual.IMAGE_EXTS:
+                    out = visual.render_image(p, max_width)
+                    label = path
+                else:
+                    raise WorkspaceError(f"Can't render {ext or 'this'} files; supported: PDF and "
+                                         + ", ".join(sorted(visual.IMAGE_EXTS)) + ".")
+        except visual.RenderError as exc:
+            raise WorkspaceError(str(exc)) from None
+        return out, f"{label} ({out.width}x{out.height})"
+
+    def check_setup(self, project: str | None = None) -> dict:
+        """Diagnose the environment: git, token, Overleaf access, TeX, workspace."""
+        import platform
+        import sys
+
+        checks: list[dict] = []
+
+        def add(name: str, ok: bool | None, detail: str, fix: str | None = None):
+            checks.append({"check": name, "ok": ok, "detail": detail, **({"fix": fix} if fix and not ok else {})})
+
+        try:
+            ver = self.git.out(["--version"], cwd=self.root).strip()
+            add("git", True, ver)
+            git_ok = True
+        except GitError as exc:
+            add("git", False, str(exc).split(". ")[0], "Install git from https://git-scm.com and restart Claude.")
+            git_ok = False
+        is_overleaf_com = "git.overleaf.com" in self.config.git_base_url
+        add("overleaf_token", bool(self.config.token) or not is_overleaf_com,
+            "set" if self.config.token else "not set",
+            "Create a token in Overleaf: Account Settings -> Git integration, then add it to "
+            "the extension settings or OVERLEAF_GIT_TOKEN.")
+        add("overleaf_url", True, self.config.git_base_url)
+
+        target = None
+        if project:
+            try:
+                target = self.resolve(project)[0]
+            except WorkspaceError:
+                target = parse_project_ref(project)
+        else:
+            cloned = [p["id"] for p in self.list_projects()]
+            target = cloned[0] if cloned else None
+        if not git_ok:
+            pass
+        elif target:
+            res = self.git.run(["ls-remote", "--heads", self.remote_url(target)], cwd=self.root,
+                               network=True, check=False)
+            err = (res.stderr or "").strip().splitlines()
+            if res.code == 0:
+                add("overleaf_access", True, f"can read project {target} over git")
+            else:
+                msg = err[-1] if err else f"exit code {res.code}"
+                fix = ("Check the token (it expires after a year) and that your plan includes Git "
+                       "integration." if any(x in msg for x in ("401", "403", "Authentication", "denied", "Username"))
+                       else "Check your internet connection and the project id.")
+                add("overleaf_access", False, msg, fix)
+        else:
+            add("overleaf_access", None, "not tested: pass a project id or URL to test access")
+
+        engines = latex.available_engines()
+        found = [k for k, v in engines.items() if v]
+        add("latex", bool(found), ", ".join(found) or "no TeX engine on PATH",
+            "Optional: install TeX Live / MacTeX / MiKTeX or tectonic to use compile.")
+        try:
+            probe = self.root / ".write-test"
+            probe.write_bytes(b"ok")
+            probe.unlink()
+            add("workspace", True, str(self.root))
+        except OSError as exc:
+            add("workspace", False, f"{self.root}: {exc}", "Choose a writable folder for projects.")
+        return {
+            "ok": all(c["ok"] is not False for c in checks if c["check"] != "latex"),
+            "server_version": __version__,
+            "python": sys.version.split()[0],
+            "platform": platform.platform(terse=True),
+            "checks": checks,
+        }
+
     # ============================================================ version control
     def _branch(self, root: Path) -> str:
         return self.git.out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root).strip()
@@ -556,12 +656,17 @@ class Workspace:
         self.git.run(["fetch", "origin"], cwd=root, network=True)
         branch = self._branch(root)
         before = self.git.out(["rev-parse", "HEAD"], cwd=root).strip()
+        incoming = []
+        for line in self.git.out(["log", "-n50", "--format=%h%x1f%cI%x1f%an%x1f%s",
+                                  f"HEAD..origin/{branch}"], cwd=root).splitlines():
+            sha, date, author, subject = line.split("\x1f", 3)
+            incoming.append({"sha": sha, "date": date, "author": author, "subject": subject})
         merge = self.git.run(["merge", "--no-edit", f"origin/{branch}"], cwd=root, check=False)
         if merge.code != 0:
             conflicts = self._conflicts(root)
             if conflicts:
                 return {
-                    "ok": False, "conflicts": conflicts,
+                    "ok": False, "conflicts": conflicts, "incoming_commits": incoming,
                     "note": "Overleaf has changes that conflict with local commits. Edit each "
                             "conflicted file to resolve the <<<<<<< / ======= / >>>>>>> blocks, "
                             "then call commit (and push). Or call abort_merge to back out.",
@@ -572,6 +677,9 @@ class Workspace:
         if before != after:
             changed = self.git.out(["diff", "--name-status", before, after], cwd=root).splitlines()
         return {"ok": True, "updated": before != after, "changed_files": changed,
+                "incoming_commits": incoming,
+                "review_hint": (f"diff(project, ref=\"{before[:10]}\", ref2=\"HEAD\") shows what "
+                                "changed on Overleaf") if before != after else None,
                 **{k: v for k, v in self.status(project).items() if k in ("ahead", "behind")}}
 
     @_locked

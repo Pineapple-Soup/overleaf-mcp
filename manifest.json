@@ -92,6 +92,10 @@
       "description": "Find problems without compiling: undefined or duplicate labels, citations missing from the .bib, missing \\input files, images and bibliography files, unbalanced \\begin/\\end, duplicate BibTeX keys. include_info=true also lists unused labels and uncited entries. Use before pushing."
     },
     {
+      "name": "check_setup",
+      "description": "Diagnose problems: git installed, Overleaf token set and working (tested against project, or the first cloned one), LaTeX available, workspace writable. Use when anything fails to connect or on first use."
+    },
+    {
       "name": "checkpoint",
       "description": "Tag the current commit as a named restore point, e.g. \"submitted-v1\"."
     },
@@ -204,6 +208,10 @@
       "description": "Pull the latest changes from Overleaf and merge them into the local clone. If there are uncommitted edits, pass commit_message to commit them first. Reports conflicts."
     },
     {
+      "name": "view_page",
+      "description": "Look at a rendered page: by default a page of the last compiled PDF (call compile first); with path, a page of a PDF figure or an image file in the project. Use it to check layout, figures, tables and equations visually."
+    },
+    {
       "name": "word_count",
       "description": "Estimate words in the document body, the abstract and each section (excluding math, commands, citations and comments)."
     },
@@ -235,5 +243,40 @@
     "runtimes": {
       "python": ">=3.11"
     }
-  }
+  },
+  "prompts": [
+    {
+      "name": "fix_compile_errors",
+      "description": "Compile the project and fix the LaTeX errors it reports.",
+      "arguments": [
+        "project"
+      ],
+      "text": "Make the Overleaf project \"${arguments.project}\" compile cleanly.\n\n1. Call sync, then check_document and compile.\n2. For each error, read the lines around it and fix the cause (not just the symptom). If compile is unavailable (no TeX installed), fix what check_document reports instead.\n3. Re-run until there are no errors; mention remaining warnings that matter (undefined references, missing figures).\n4. Show me the diff and summarize each fix. Don't push until I approve."
+    },
+    {
+      "name": "presubmission_check",
+      "description": "Check a paper is ready to submit: references, citations, figures, length.",
+      "arguments": [
+        "project"
+      ],
+      "text": "Do a pre-submission check of the Overleaf project \"${arguments.project}\".\n\n1. Call sync and status (flag uncommitted or unpushed work).\n2. check_document with include_info=true: report every error and warning, and list unused labels and uncited entries.\n3. word_count: report the total, the abstract and the longest sections.\n4. compile if available and report errors, undefined references and overfull boxes; use view_page on pages with figures or tables to check they look right.\n5. End with a short checklist of what to fix. Don't change any files."
+    },
+    {
+      "name": "proofread",
+      "description": "Proofread one section for grammar, clarity and LaTeX issues.",
+      "arguments": [
+        "project",
+        "section"
+      ],
+      "text": "Proofread the section \"${arguments.section}\" of the Overleaf project \"${arguments.project}\".\n\n1. Call sync, then read_section to read it.\n2. Fix spelling, grammar, clarity and consistency. Keep the author's voice and meaning; don't rewrite content or change technical claims.\n3. Preserve LaTeX: commands, labels, citations, math and comments stay intact.\n4. Apply the changes with multi_edit, then show me diff with word_diff=true and a short summary of what changed and why.\n5. Don't commit or push until I approve."
+    },
+    {
+      "name": "review_changes",
+      "description": "Summarize what collaborators changed on Overleaf since the last sync.",
+      "arguments": [
+        "project"
+      ],
+      "text": "Review what changed in the Overleaf project \"${arguments.project}\" since my last sync.\n\n1. Call sync and use its incoming_commits and changed_files.\n2. If something changed, show the changes with diff from the pre-sync commit to HEAD (word_diff=true).\n3. Summarize by author and by section: what was added, removed or rewritten, and anything that looks broken (check_document helps).\nIf nothing changed, just say so."
+    }
+  ]
 }

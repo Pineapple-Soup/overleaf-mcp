@@ -27,9 +27,20 @@ def expected_manifest() -> dict:
         cfg = Config(token=None, git_base_url="https://git.overleaf.com",
                      workspace=Path(tmp) / "ws", author_name="x", author_email="x",
                      network_timeout=1, compile_timeout=1)
-        tools = asyncio.run(build_server(cfg).list_tools())
+        server = build_server(cfg)
+        tools = asyncio.run(server.list_tools())
+        prompts = []
+        for pr in sorted(asyncio.run(server.list_prompts()), key=lambda p: p.name):
+            names = [a.name for a in pr.arguments or []]
+            # Render with the manifest's own placeholders so the text matches the server's.
+            result = asyncio.run(server.get_prompt(
+                pr.name, {n: "${arguments." + n + "}" for n in names}))
+            text = "\n\n".join(m.content.text for m in result.messages)
+            prompts.append({"name": pr.name, "description": pr.description or "",
+                            "arguments": names, "text": text})
     manifest = json.loads(MANIFEST.read_text())
     manifest["version"] = version
+    manifest["prompts"] = prompts
     manifest["tools"] = [
         # First paragraph, whitespace collapsed, so the output is identical on every Python.
         {"name": t.name, "description": " ".join((t.description or "").strip().split("\n\n")[0].split())}

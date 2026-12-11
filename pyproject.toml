@@ -20,6 +20,8 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.0,<3",
+    "pillow>=10",
+    "pypdfium2>=4.30",
 ]
 
 [project.urls]
