@@ -1,0 +1,236 @@
+"""MCP server exposing Overleaf projects (via Overleaf's git bridge) to Claude."""
+
+from __future__ import annotations
+
+import functools
+from typing import Any, Callable
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+from .config import Config
+from .gitops import GitError
+from .workspace import Workspace, WorkspaceError
+
+INSTRUCTIONS = """\
+Edit Overleaf LaTeX projects through local git clones of Overleaf's git bridge.
+
+Workflow:
+1. clone_project once per project (give it a short alias). list_projects shows what is cloned.
+2. Before editing, call sync to pull changes collaborators made on Overleaf.
+3. Explore with outline (document structure from the main .tex file), list_files, search, read_file.
+4. Change files with edit_file (exact-text replacement; preferred) or write_file.
+5. Optionally compile locally to check for LaTeX errors (needs a TeX install).
+6. Review with diff, then commit with a clear message, then push to send it to Overleaf.
+   Nothing reaches Overleaf until push. push merges remote edits first; if it reports
+   conflicts, edit the listed files to resolve the markers, commit, and push again.
+
+Version control: log, diff (any two commits), show_file_at, restore_file, revert_commit,
+and checkpoint (named restore points). set_mirror + push_mirror back the project up to
+another git remote such as a private GitHub repository.
+Always ask the user before push, revert_commit, remove_local_clone, or push_mirror unless
+they already asked for it.
+"""
+
+READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+LOCAL_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+LOCAL_DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+REMOTE_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
+REMOTE_READ = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
+                              open_world_hint=True)
+
+
+def build_server(config: Config | None = None) -> MCPServer:
+    config = config or Config.from_env()
+    ws = Workspace(config)
+    mcp = MCPServer("overleaf", instructions=INSTRUCTIONS, version="0.1.0")
+
+    def tool(annotations: ToolAnnotations):
+        """Register a tool, turning expected failures into clean tool errors."""
+        def deco(fn: Callable[..., Any]):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                try:
+                    return fn(*args, **kwargs)
+                except (WorkspaceError, GitError) as exc:
+                    raise ToolError(str(exc)) from exc
+            return mcp.tool(annotations=annotations)(wrapper)
+        return deco
+
+    # ------------------------------------------------------------- projects
+    @tool(READ)
+    def list_projects() -> list[dict]:
+        """List Overleaf projects cloned locally, with alias, id, last commit and whether
+        there are uncommitted edits."""
+        return ws.list_projects()
+
+    @tool(REMOTE_READ)
+    def clone_project(project: str, alias: str | None = None) -> dict:
+        """Clone an Overleaf project locally so it can be read and edited.
+
+        project: the project id or its URL (https://www.overleaf.com/project/<id>).
+        alias: short name to refer to the project by in other tools (e.g. "thesis").
+        If already cloned, pulls the latest changes instead."""
+        return ws.clone_project(project, alias)
+
+    @tool(READ)
+    def status(project: str, check_remote: bool = False) -> dict:
+        """Show uncommitted changes, commits not yet pushed (ahead), Overleaf commits not yet
+        pulled (behind) and merge conflicts. check_remote=true fetches from Overleaf first."""
+        return ws.status(project, fetch=check_remote)
+
+    @tool(LOCAL_DESTRUCTIVE)
+    def remove_local_clone(project: str, force: bool = False) -> dict:
+        """Delete the local clone (the Overleaf project is untouched). Refuses if there is
+        unpushed work unless force=true."""
+        return ws.remove_local_clone(project, force)
+
+    # ------------------------------------------------------------- files
+    @tool(READ)
+    def list_files(project: str, pattern: str | None = None) -> list[dict]:
+        """List files in the project. pattern is an optional glob such as "*.tex" or
+        "figures/*"."""
+        return ws.list_files(project, pattern)
+
+    @tool(READ)
+    def read_file(project: str, path: str, start_line: int | None = None,
+                  end_line: int | None = None, line_numbers: bool = True) -> str:
+        """Read a text file, optionally a line range. Line numbers are prefixed by default
+        (they are not part of the file)."""
+        return ws.read_file(project, path, start_line, end_line, line_numbers)
+
+    @tool(LOCAL_WRITE)
+    def write_file(project: str, path: str, content: str) -> dict:
+        """Create or overwrite a file with the full content given. Prefer edit_file for
+        changes to an existing file."""
+        return ws.write_file(project, path, content)
+
+    @tool(LOCAL_WRITE)
+    def edit_file(project: str, path: str, old_text: str, new_text: str,
+                  replace_all: bool = False) -> dict:
+        """Replace exact text in a file. old_text must match exactly once (include surrounding
+        lines to make it unique) unless replace_all=true."""
+        return ws.edit_file(project, path, old_text, new_text, replace_all)
+
+    @tool(LOCAL_DESTRUCTIVE)
+    def delete_file(project: str, path: str) -> dict:
+        """Delete a file or folder from the project (recoverable from history until pushed)."""
+        return ws.delete_file(project, path)
+
+    @tool(LOCAL_WRITE)
+    def move_file(project: str, src: str, dest: str) -> dict:
+        """Move or rename a file within the project."""
+        return ws.move_file(project, src, dest)
+
+    @tool(LOCAL_WRITE)
+    def import_file(project: str, source_path: str, dest: str) -> dict:
+        """Copy a file from this computer (e.g. a figure or .bib file) into the project at
+        dest."""
+        return ws.import_file(project, source_path, dest)
+
+    @tool(READ)
+    def search(project: str, pattern: str, glob: str | None = None, regex: bool = False,
+               ignore_case: bool = False, max_results: int = 100) -> list[dict]:
+        """Search text files for a string (or a regex when regex=true). glob limits the files,
+        e.g. "*.tex" or "chapters/*.tex"."""
+        return ws.search(project, pattern, glob, regex, ignore_case, max_results)
+
+    # ------------------------------------------------------------- latex
+    @tool(READ)
+    def outline(project: str, main_file: str | None = None) -> dict:
+        """Document structure: sections with file and line, labels, \\input/\\include tree,
+        bibliography files and figures, following includes from the main file (auto-detected
+        by \\documentclass)."""
+        return ws.outline(project, main_file)
+
+    @tool(LOCAL_WRITE)
+    def compile(project: str, main_file: str | None = None, engine: str = "auto") -> dict:
+        """Compile the document locally and report errors and warnings with file and line.
+        engine: auto, latexmk, latexmk-xelatex, latexmk-lualatex, tectonic, pdflatex, xelatex
+        or lualatex. Needs a local TeX installation; build files go outside the project."""
+        return ws.compile(project, main_file, engine)
+
+    # ------------------------------------------------------------- version control
+    @tool(REMOTE_WRITE)
+    def sync(project: str, commit_message: str | None = None) -> dict:
+        """Pull the latest changes from Overleaf and merge them into the local clone. If there
+        are uncommitted edits, pass commit_message to commit them first. Reports conflicts."""
+        return ws.sync(project, commit_message)
+
+    @tool(LOCAL_WRITE)
+    def commit(project: str, message: str, paths: list[str] | None = None) -> dict:
+        """Commit local edits (all, or only the given paths) with a message. Local only;
+        use push to send to Overleaf."""
+        return ws.commit(project, message, paths)
+
+    @tool(REMOTE_WRITE)
+    def push(project: str, commit_message: str | None = None) -> dict:
+        """Send committed changes to Overleaf. Merges Overleaf's latest changes first; stops and
+        lists conflicts if they overlap. commit_message commits pending edits first."""
+        return ws.push(project, commit_message)
+
+    @tool(LOCAL_WRITE)
+    def abort_merge(project: str) -> dict:
+        """Abandon an in-progress merge that has conflicts, returning to the pre-sync state."""
+        return ws.abort_merge(project)
+
+    @tool(READ)
+    def diff(project: str, ref: str | None = None, ref2: str | None = None,
+             path: str | None = None, stat_only: bool = False, word_diff: bool = False) -> str:
+        """Show changes. No refs: uncommitted edits vs last commit. ref: working tree vs that
+        commit. ref and ref2: between two commits. word_diff=true suits prose."""
+        return ws.diff(project, ref, ref2, path, stat_only, word_diff)
+
+    @tool(READ)
+    def log(project: str, path: str | None = None, limit: int = 20) -> list[dict]:
+        """Commit history (newest first), optionally for one file. Edits made on Overleaf appear
+        as commits once synced."""
+        return ws.log(project, path, limit)
+
+    @tool(READ)
+    def show_file_at(project: str, path: str, ref: str) -> str:
+        """Return a file's content as of a commit, tag or checkpoint."""
+        return ws.show_file_at(project, path, ref)
+
+    @tool(LOCAL_DESTRUCTIVE)
+    def restore_file(project: str, path: str, ref: str = "HEAD") -> dict:
+        """Restore a file to its content at ref. With the default ref (HEAD) this discards
+        uncommitted edits to that file."""
+        return ws.restore_file(project, path, ref)
+
+    @tool(LOCAL_WRITE)
+    def revert_commit(project: str, sha: str) -> dict:
+        """Create a new commit that undoes the given commit (history is kept)."""
+        return ws.revert_commit(project, sha)
+
+    @tool(LOCAL_WRITE)
+    def checkpoint(project: str, name: str, message: str | None = None) -> dict:
+        """Tag the current commit as a named restore point, e.g. "submitted-v1"."""
+        return ws.checkpoint(project, name, message)
+
+    @tool(READ)
+    def list_checkpoints(project: str) -> list[dict]:
+        """List named checkpoints, newest first."""
+        return ws.list_checkpoints(project)
+
+    @tool(LOCAL_WRITE)
+    def set_mirror(project: str, url: str | None = None) -> dict:
+        """Set (or with no url, remove) a second git remote, e.g. a private GitHub repository,
+        used by push_mirror for backup. Uses this computer's own git credentials."""
+        return ws.set_mirror(project, url)
+
+    @tool(REMOTE_WRITE)
+    def push_mirror(project: str) -> dict:
+        """Push the current branch and all checkpoints to the mirror remote."""
+        return ws.push_mirror(project)
+
+    return mcp
+
+
+def main() -> None:
+    build_server().run("stdio")
+
+
+if __name__ == "__main__":
+    main()

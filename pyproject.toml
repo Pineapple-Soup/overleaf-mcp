@@ -1,0 +1,23 @@
+[project]
+name = "overleaf-mcp"
+version = "0.1.0"
+description = "MCP server that lets Claude read, edit, compile and version-control Overleaf LaTeX projects via Overleaf's git integration"
+readme = "README.md"
+license = "MIT"
+keywords = ["mcp", "overleaf", "latex", "claude", "git"]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.0,<3",
+]
+
+[project.scripts]
+overleaf-mcp = "overleaf_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

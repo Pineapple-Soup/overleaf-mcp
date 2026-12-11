@@ -1,0 +1,536 @@
+"""Local clones of Overleaf projects and every operation on them.
+
+Everything here is plain Python with no MCP dependency, so it can be tested
+directly. ``server.py`` exposes these methods as MCP tools.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import latex
+from .config import Config
+from .gitops import Git, GitError
+
+_PROJECT_ID_RE = re.compile(r"^[0-9a-fA-F]{24}$")
+_URL_ID_RE = re.compile(r"(?:/project/|git\.overleaf\.com/|/)([0-9a-fA-F]{24})(?:[/?#]|$)")
+_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+MAX_READ_BYTES = 400_000
+
+
+class WorkspaceError(RuntimeError):
+    pass
+
+
+def parse_project_ref(value: str) -> str:
+    """Accept a bare Overleaf project id, an editor URL or a git URL; return the id."""
+    value = value.strip()
+    if _PROJECT_ID_RE.match(value):
+        return value.lower()
+    m = _URL_ID_RE.search(value)
+    if m:
+        return m.group(1).lower()
+    raise WorkspaceError(
+        f"{value!r} is not an Overleaf project id or URL. The id is the 24-character "
+        "hex string in https://www.overleaf.com/project/<id>."
+    )
+
+
+class Workspace:
+    def __init__(self, config: Config, git: Git | None = None):
+        self.config = config
+        self.git = git or Git(config)
+        self.root = config.workspace
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.registry_path = self.root / "registry.json"
+        self.build_root = self.root.parent / "builds"
+
+    # ============================================================ registry
+    def _load_registry(self) -> dict[str, dict]:
+        if self.registry_path.exists():
+            return json.loads(self.registry_path.read_text())
+        return {}
+
+    def _save_registry(self, reg: dict[str, dict]) -> None:
+        tmp = self.registry_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(reg, indent=2, sort_keys=True))
+        tmp.replace(self.registry_path)
+
+    def _project_dir(self, project_id: str) -> Path:
+        return self.root / project_id
+
+    def resolve(self, project: str) -> tuple[str, Path]:
+        """Resolve an alias, id or URL to (project_id, local clone path)."""
+        reg = self._load_registry()
+        if project in reg:
+            pid = reg[project]["id"]
+        else:
+            try:
+                pid = parse_project_ref(project)
+            except WorkspaceError:
+                known = ", ".join(sorted(reg)) or "none yet"
+                raise WorkspaceError(
+                    f"Unknown project {project!r}. Known aliases: {known}. "
+                    "Use clone_project first."
+                ) from None
+        path = self._project_dir(pid)
+        if not (path / ".git").exists():
+            raise WorkspaceError(f"Project {project!r} is not cloned yet. Use clone_project first.")
+        return pid, path
+
+    def remote_url(self, project_id: str) -> str:
+        return f"{self.config.git_base_url}/{project_id}"
+
+    # ============================================================ projects
+    def list_projects(self) -> list[dict]:
+        reg = self._load_registry()
+        aliases = {v["id"]: k for k, v in reg.items()}
+        out = []
+        for path in sorted(self.root.iterdir()):
+            if not (path / ".git").exists():
+                continue
+            pid = path.name
+            last = self.git.run(["log", "-1", "--format=%h %cI %s"], cwd=path, check=False).stdout.strip()
+            dirty = bool(self.git.out(["status", "--porcelain"], cwd=path).strip())
+            out.append({
+                "alias": aliases.get(pid), "id": pid, "path": str(path),
+                "last_commit": last, "uncommitted_changes": dirty,
+                "editor_url": f"https://www.overleaf.com/project/{pid}",
+            })
+        return out
+
+    def clone_project(self, project: str, alias: str | None = None) -> dict:
+        pid = parse_project_ref(project)
+        if alias is not None and not _ALIAS_RE.match(alias):
+            raise WorkspaceError("Alias must be 1-64 chars of letters, digits, '.', '_' or '-'.")
+        path = self._project_dir(pid)
+        if (path / ".git").exists():
+            result = {"id": pid, "path": str(path), "cloned": False,
+                      "note": "Already cloned; pulled latest changes instead.",
+                      "sync": self.sync(pid)}
+        else:
+            if path.exists():
+                shutil.rmtree(path)
+            self.git.run(["clone", self.remote_url(pid), str(path)], network=True)
+            result = {"id": pid, "path": str(path), "cloned": True}
+        if alias:
+            reg = self._load_registry()
+            reg[alias] = {"id": pid, "added": datetime.now(timezone.utc).isoformat()}
+            self._save_registry(reg)
+            result["alias"] = alias
+        result["main_files"] = latex.find_main_files(path)
+        result["files"] = len(self.list_files(pid))
+        return result
+
+    def remove_local_clone(self, project: str, force: bool = False) -> dict:
+        pid, path = self.resolve(project)
+        st = self.status(pid)
+        if not force and (st["uncommitted_changes"] or st["ahead"]):
+            raise WorkspaceError(
+                "Local clone has unpushed work (uncommitted changes or commits not on Overleaf). "
+                "Push it first, or pass force=true to discard it."
+            )
+        shutil.rmtree(path)
+        reg = {k: v for k, v in self._load_registry().items() if v["id"] != pid}
+        self._save_registry(reg)
+        return {"removed": str(path), "note": "The project on Overleaf is untouched."}
+
+    # ============================================================ paths
+    def _safe_path(self, root: Path, rel: str, must_exist: bool = False) -> Path:
+        rel = rel.strip().lstrip("/")
+        if not rel:
+            raise WorkspaceError("Path is empty.")
+        p = (root / rel).resolve()
+        if not p.is_relative_to(root.resolve()):
+            raise WorkspaceError(f"Path {rel!r} escapes the project directory.")
+        if ".git" in p.relative_to(root.resolve()).parts:
+            raise WorkspaceError("Refusing to touch the .git directory.")
+        if must_exist and not p.exists():
+            raise WorkspaceError(f"No such file in project: {rel}")
+        return p
+
+    @staticmethod
+    def _is_text(path: Path) -> bool:
+        if path.suffix.lower() not in latex.TEXT_EXTS and path.name not in ("latexmkrc", ".latexmkrc"):
+            return False
+        with path.open("rb") as fh:
+            return b"\0" not in fh.read(8192)
+
+    # ============================================================ files
+    def list_files(self, project: str, pattern: str | None = None) -> list[dict]:
+        _, root = self.resolve(project)
+        out = []
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or ".git" in p.relative_to(root).parts:
+                continue
+            rel = p.relative_to(root).as_posix()
+            if pattern and not fnmatch.fnmatch(rel, pattern):
+                continue
+            out.append({"path": rel, "bytes": p.stat().st_size,
+                        "kind": "text" if self._is_text(p) else "binary"})
+        return out
+
+    def read_file(self, project: str, path: str, start_line: int | None = None,
+                  end_line: int | None = None, line_numbers: bool = True) -> str:
+        _, root = self.resolve(project)
+        p = self._safe_path(root, path, must_exist=True)
+        if p.is_dir():
+            raise WorkspaceError(f"{path} is a directory; use list_files.")
+        if not self._is_text(p):
+            return f"[binary file {path}, {p.stat().st_size} bytes — not shown]"
+        if p.stat().st_size > MAX_READ_BYTES and start_line is None:
+            raise WorkspaceError(f"{path} is large; read it in parts with start_line/end_line.")
+        lines = p.read_text(errors="replace").splitlines()
+        start = max(1, start_line or 1)
+        end = min(len(lines), end_line or len(lines))
+        chunk = lines[start - 1:end]
+        if not line_numbers:
+            return "\n".join(chunk)
+        width = len(str(end))
+        header = f"{path} (lines {start}-{end} of {len(lines)})\n" if (start > 1 or end < len(lines)) else ""
+        return header + "\n".join(f"{i:>{width}}\t{l}" for i, l in enumerate(chunk, start))
+
+    def write_file(self, project: str, path: str, content: str) -> dict:
+        _, root = self.resolve(project)
+        p = self._safe_path(root, path)
+        existed = p.exists()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+        return {"path": path, "created": not existed, "bytes": p.stat().st_size}
+
+    def edit_file(self, project: str, path: str, old_text: str, new_text: str,
+                  replace_all: bool = False) -> dict:
+        _, root = self.resolve(project)
+        p = self._safe_path(root, path, must_exist=True)
+        text = p.read_text()
+        count = text.count(old_text)
+        if not old_text:
+            raise WorkspaceError("old_text is empty.")
+        if count == 0:
+            raise WorkspaceError(f"old_text not found in {path}. Re-read the file and copy the text exactly.")
+        if count > 1 and not replace_all:
+            raise WorkspaceError(
+                f"old_text occurs {count} times in {path}; add surrounding context to make it "
+                "unique, or set replace_all=true."
+            )
+        p.write_text(text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1))
+        return {"path": path, "replacements": count if replace_all else 1}
+
+    def delete_file(self, project: str, path: str) -> dict:
+        _, root = self.resolve(project)
+        p = self._safe_path(root, path, must_exist=True)
+        if p.is_dir():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+        return {"deleted": path}
+
+    def move_file(self, project: str, src: str, dest: str) -> dict:
+        _, root = self.resolve(project)
+        s = self._safe_path(root, src, must_exist=True)
+        d = self._safe_path(root, dest)
+        if d.exists():
+            raise WorkspaceError(f"{dest} already exists.")
+        d.parent.mkdir(parents=True, exist_ok=True)
+        s.rename(d)
+        return {"moved": src, "to": dest}
+
+    def import_file(self, project: str, source_path: str, dest: str) -> dict:
+        """Copy a file from the local machine (e.g. a figure) into the project."""
+        _, root = self.resolve(project)
+        src = Path(source_path).expanduser()
+        if not src.is_file():
+            raise WorkspaceError(f"No such local file: {source_path}")
+        d = self._safe_path(root, dest)
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, d)
+        return {"path": dest, "bytes": d.stat().st_size}
+
+    def search(self, project: str, pattern: str, glob: str | None = None,
+               regex: bool = False, ignore_case: bool = False, max_results: int = 100) -> list[dict]:
+        _, root = self.resolve(project)
+        flags = re.IGNORECASE if ignore_case else 0
+        rx = re.compile(pattern if regex else re.escape(pattern), flags)
+        hits = []
+        for f in self.list_files(project):
+            if f["kind"] != "text" or (glob and not fnmatch.fnmatch(f["path"], glob)):
+                continue
+            for no, line in enumerate((root / f["path"]).read_text(errors="replace").splitlines(), 1):
+                if rx.search(line):
+                    hits.append({"file": f["path"], "line": no, "text": line.strip()[:300]})
+                    if len(hits) >= max_results:
+                        return hits
+        return hits
+
+    # ============================================================ latex
+    def outline(self, project: str, main_file: str | None = None) -> dict:
+        _, root = self.resolve(project)
+        mains = latex.find_main_files(root)
+        main = main_file or (mains[0] if mains else None)
+        if not main:
+            raise WorkspaceError("No file with \\documentclass found; pass main_file.")
+        o = latex.build_outline(root, main)
+        return {"main_file": main, "other_main_candidates": mains[1:], **o.__dict__}
+
+    def compile(self, project: str, main_file: str | None = None, engine: str = "auto") -> dict:
+        pid, root = self.resolve(project)
+        mains = latex.find_main_files(root)
+        main = main_file or (mains[0] if mains else None)
+        if not main:
+            raise WorkspaceError("No file with \\documentclass found; pass main_file.")
+        self._safe_path(root, main, must_exist=True)
+        return {"main_file": main, **latex.compile_document(
+            root, main, self.build_root / pid, engine, self.config.compile_timeout)}
+
+    # ============================================================ version control
+    def _branch(self, root: Path) -> str:
+        return self.git.out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root).strip()
+
+    def _merging(self, root: Path) -> bool:
+        return (root / ".git" / "MERGE_HEAD").exists()
+
+    def _conflicts(self, root: Path) -> list[str]:
+        out = self.git.out(["diff", "--name-only", "--diff-filter=U"], cwd=root)
+        return [l for l in out.splitlines() if l]
+
+    @staticmethod
+    def _has_markers(path: Path) -> bool:
+        if not path.is_file():
+            return False
+        return bool(re.search(r"^(<<<<<<< |>>>>>>> |=======$)", path.read_text(errors="replace"), re.M))
+
+    def status(self, project: str, fetch: bool = False) -> dict:
+        pid, root = self.resolve(project)
+        if fetch:
+            self.git.run(["fetch", "origin"], cwd=root, network=True)
+        branch = self._branch(root)
+        ahead = behind = 0
+        counts = self.git.run(["rev-list", "--left-right", "--count", f"HEAD...origin/{branch}"],
+                              cwd=root, check=False)
+        if counts.code == 0:
+            ahead, behind = (int(x) for x in counts.stdout.split())
+        porcelain = self.git.out(["status", "--porcelain"], cwd=root)
+        changes = [{"status": l[:2].strip(), "path": l[3:]} for l in porcelain.splitlines() if l]
+        return {
+            "id": pid, "branch": branch,
+            "ahead": ahead, "behind": behind,
+            "remote_checked": fetch,
+            "uncommitted_changes": bool(changes), "changes": changes,
+            "merge_in_progress": self._merging(root),
+            "conflicts": self._conflicts(root),
+            "last_commit": self.git.run(["log", "-1", "--format=%h %cI %an: %s"], cwd=root,
+                                        check=False).stdout.strip(),
+        }
+
+    def commit(self, project: str, message: str, paths: list[str] | None = None) -> dict:
+        _, root = self.resolve(project)
+        if not message.strip():
+            raise WorkspaceError("Commit message is empty.")
+        unresolved = [f for f in self._conflicts(root) if self._has_markers(root / f)]
+        if unresolved:
+            raise WorkspaceError(
+                f"Unresolved conflicts remain in: {', '.join(unresolved)}. "
+                "Edit them to remove the <<<<<<< ======= >>>>>>> markers first."
+            )
+        if paths:
+            for rel in paths:
+                self._safe_path(root, rel)
+            self.git.run(["add", "-A", "--", *paths], cwd=root)
+        else:
+            self.git.run(["add", "-A"], cwd=root)
+        staged = self.git.run(["diff", "--cached", "--quiet"], cwd=root, check=False)
+        if staged.code == 0 and not self._merging(root):
+            return {"committed": False, "note": "Nothing to commit."}
+        self.git.run(["commit", "-m", message, "--no-verify"], cwd=root)
+        sha = self.git.out(["rev-parse", "--short", "HEAD"], cwd=root).strip()
+        stat = self.git.out(["show", "--stat", "--format=", "HEAD"], cwd=root).strip()
+        return {"committed": True, "sha": sha, "stat": stat}
+
+    def sync(self, project: str, commit_message: str | None = None) -> dict:
+        """Fetch from Overleaf and merge remote changes into the local clone."""
+        _, root = self.resolve(project)
+        if self._merging(root):
+            raise WorkspaceError(
+                "A merge is in progress. Resolve conflicts and commit, or call abort_merge."
+            )
+        if self.git.out(["status", "--porcelain"], cwd=root).strip():
+            if not commit_message:
+                raise WorkspaceError(
+                    "There are uncommitted local edits. Commit them first, or pass "
+                    "commit_message to commit them before syncing."
+                )
+            self.commit(project, commit_message)
+        self.git.run(["fetch", "origin"], cwd=root, network=True)
+        branch = self._branch(root)
+        before = self.git.out(["rev-parse", "HEAD"], cwd=root).strip()
+        merge = self.git.run(["merge", "--no-edit", f"origin/{branch}"], cwd=root, check=False)
+        if merge.code != 0:
+            conflicts = self._conflicts(root)
+            if conflicts:
+                return {
+                    "ok": False, "conflicts": conflicts,
+                    "note": "Overleaf has changes that conflict with local commits. Edit each "
+                            "conflicted file to resolve the <<<<<<< / ======= / >>>>>>> blocks, "
+                            "then call commit (and push). Or call abort_merge to back out.",
+                }
+            raise WorkspaceError(f"Merge failed: {(merge.stderr or merge.stdout).strip()}")
+        after = self.git.out(["rev-parse", "HEAD"], cwd=root).strip()
+        changed = []
+        if before != after:
+            changed = self.git.out(["diff", "--name-status", before, after], cwd=root).splitlines()
+        return {"ok": True, "updated": before != after, "changed_files": changed,
+                **{k: v for k, v in self.status(project).items() if k in ("ahead", "behind")}}
+
+    def abort_merge(self, project: str) -> dict:
+        _, root = self.resolve(project)
+        if not self._merging(root):
+            return {"aborted": False, "note": "No merge in progress."}
+        self.git.run(["merge", "--abort"], cwd=root)
+        return {"aborted": True}
+
+    def push(self, project: str, commit_message: str | None = None) -> dict:
+        """Commit (optionally), merge in remote changes, and push to Overleaf."""
+        _, root = self.resolve(project)
+        committed = None
+        if self.git.out(["status", "--porcelain"], cwd=root).strip():
+            if not commit_message:
+                raise WorkspaceError(
+                    "There are uncommitted local edits. Commit them first or pass commit_message."
+                )
+            committed = self.commit(project, commit_message)
+        branch = self._branch(root)
+        for attempt in range(2):
+            synced = self.sync(project)
+            if not synced["ok"]:
+                return {"pushed": False, **synced}
+            if synced["ahead"] == 0:
+                return {"pushed": False, "note": "Nothing to push; Overleaf is up to date.",
+                        "committed": committed}
+            res = self.git.run(["push", "origin", f"HEAD:{branch}"], cwd=root,
+                               network=True, check=False)
+            if res.code == 0:
+                return {"pushed": True, "commits": synced["ahead"], "committed": committed,
+                        "pulled_first": synced["changed_files"]}
+            if attempt == 0 and ("rejected" in res.stderr or "fetch first" in res.stderr):
+                continue  # someone edited on Overleaf in the meantime; merge and retry once
+            raise WorkspaceError(f"Push to Overleaf failed: {res.stderr.strip()}")
+        raise WorkspaceError("Push kept being rejected; try again.")
+
+    def diff(self, project: str, ref: str | None = None, ref2: str | None = None,
+             path: str | None = None, stat_only: bool = False, word_diff: bool = False) -> str:
+        """Diff working tree vs HEAD (default), vs ref, or ref..ref2."""
+        _, root = self.resolve(project)
+        args = ["diff"]
+        if stat_only:
+            args.append("--stat")
+        if word_diff:
+            args.append("--word-diff=plain")
+        if ref:
+            args.append(self._check_ref(root, ref))
+        else:
+            # Include untracked files so new files show up in the diff.
+            self.git.run(["add", "-A", "--intent-to-add"], cwd=root)
+            args.append("HEAD")
+        if ref2:
+            args.append(self._check_ref(root, ref2))
+        if path:
+            self._safe_path(root, path)
+            args += ["--", path]
+        out = self.git.out(args, cwd=root)
+        if len(out) > 60_000:
+            out = out[:60_000] + "\n... [diff truncated; narrow it with path or stat_only]"
+        return out or "(no differences)"
+
+    def _check_ref(self, root: Path, ref: str) -> str:
+        if ref.startswith("-"):
+            raise WorkspaceError(f"Invalid ref {ref!r}")
+        res = self.git.run(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root, check=False)
+        if res.code != 0:
+            raise WorkspaceError(f"Unknown commit/ref {ref!r}. Use log to find commit ids.")
+        return ref
+
+    def log(self, project: str, path: str | None = None, limit: int = 20) -> list[dict]:
+        _, root = self.resolve(project)
+        args = ["log", f"-n{max(1, min(limit, 200))}", "--format=%h%x1f%cI%x1f%an%x1f%s", "--shortstat"]
+        if path:
+            self._safe_path(root, path)
+            args += ["--follow", "--", path]
+        entries: list[dict] = []
+        for line in self.git.out(args, cwd=root).splitlines():
+            if "\x1f" in line:
+                sha, date, author, subject = line.split("\x1f", 3)
+                entries.append({"sha": sha, "date": date, "author": author, "subject": subject})
+            elif line.strip() and entries:
+                entries[-1]["stat"] = line.strip()
+        return entries
+
+    def show_file_at(self, project: str, path: str, ref: str) -> str:
+        _, root = self.resolve(project)
+        self._safe_path(root, path)
+        ref = self._check_ref(root, ref)
+        res = self.git.run(["show", f"{ref}:{path}"], cwd=root, check=False)
+        if res.code != 0:
+            raise WorkspaceError(f"{path} does not exist at {ref}.")
+        return res.stdout
+
+    def restore_file(self, project: str, path: str, ref: str = "HEAD") -> dict:
+        """Restore a file's content from a commit (default: discard uncommitted edits)."""
+        _, root = self.resolve(project)
+        self._safe_path(root, path)
+        ref = self._check_ref(root, ref)
+        self.git.run(["restore", f"--source={ref}", "--staged", "--worktree", "--", path], cwd=root)
+        return {"restored": path, "from": ref, "note": "Change is uncommitted; commit to keep it."}
+
+    def revert_commit(self, project: str, sha: str) -> dict:
+        _, root = self.resolve(project)
+        sha = self._check_ref(root, sha)
+        if self.git.out(["status", "--porcelain"], cwd=root).strip():
+            raise WorkspaceError("Commit or discard local edits before reverting.")
+        res = self.git.run(["revert", "--no-edit", sha], cwd=root, check=False)
+        if res.code != 0:
+            self.git.run(["revert", "--abort"], cwd=root, check=False)
+            raise WorkspaceError(f"Revert of {sha} conflicts with later changes: {res.stderr.strip()}")
+        return {"reverted": sha, "new_commit": self.git.out(["rev-parse", "--short", "HEAD"], cwd=root).strip(),
+                "note": "Revert is committed locally; push to send it to Overleaf."}
+
+    def checkpoint(self, project: str, name: str, message: str | None = None) -> dict:
+        """Create a named local tag (a restore point). Overleaf ignores tags; mirrors keep them."""
+        _, root = self.resolve(project)
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$", name) or ".." in name:
+            raise WorkspaceError("Checkpoint names: letters, digits, '.', '_', '-', '/'.")
+        self.git.run(["tag", "-a", name, "-m", message or name], cwd=root)
+        return {"checkpoint": name, "sha": self.git.out(["rev-parse", "--short", "HEAD"], cwd=root).strip()}
+
+    def list_checkpoints(self, project: str) -> list[dict]:
+        _, root = self.resolve(project)
+        out = self.git.out(["tag", "-l", "--sort=-creatordate",
+                            "--format=%(refname:short)\x1f%(objectname:short)\x1f%(creatordate:iso-strict)\x1f%(contents:subject)"],
+                           cwd=root)
+        return [dict(zip(("name", "sha", "date", "message"), l.split("\x1f"))) for l in out.splitlines() if l]
+
+    # ============================================================ mirror (e.g. GitHub)
+    def set_mirror(self, project: str, url: str | None) -> dict:
+        _, root = self.resolve(project)
+        exists = "mirror" in self.git.out(["remote"], cwd=root).split()
+        if url is None:
+            if exists:
+                self.git.run(["remote", "remove", "mirror"], cwd=root)
+            return {"mirror": None}
+        if not re.match(r"^(https://|git@|ssh://|file://)", url):
+            raise WorkspaceError("Mirror URL must be https://, ssh://, git@ or file://")
+        self.git.run(["remote", "set-url" if exists else "add", "mirror", url], cwd=root)
+        return {"mirror": url}
+
+    def push_mirror(self, project: str) -> dict:
+        _, root = self.resolve(project)
+        if "mirror" not in self.git.out(["remote"], cwd=root).split():
+            raise WorkspaceError("No mirror configured; call set_mirror first.")
+        branch = self._branch(root)
+        self.git.run(["push", "mirror", f"HEAD:refs/heads/{branch}"], cwd=root, network=True)
+        self.git.run(["push", "mirror", "--tags"], cwd=root, network=True)
+        return {"pushed": True, "branch": branch}
