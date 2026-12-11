@@ -22,7 +22,7 @@ def remote(tmp_path: Path) -> Path:
     bare = remotes / PID
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-    run = lambda *a, cwd=None: subprocess.run(["git", "-c", "commit.gpgsign=false", *a], cwd=cwd,
+    run = lambda *a, cwd=None: subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *a], cwd=cwd,
                                               check=True, capture_output=True, env=env)
     run("init", "--bare", "-b", "master", str(bare))
     seed = tmp_path / "seed"

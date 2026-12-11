@@ -33,7 +33,7 @@ METHODS = r"""\section{Methods \emph{and} Data}
 def sh(*args, cwd=None):
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-    return subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True,
+    return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args], cwd=cwd, check=True,
                           capture_output=True, text=True, env=env).stdout
 
 

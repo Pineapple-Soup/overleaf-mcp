@@ -216,7 +216,7 @@ def compile_document(root: Path, main: str, outdir: Path, engine: str, timeout: 
     if not shutil.which(cmd[0]):
         return {"ok": False, "error": f"{cmd[0]} is not installed"}
     try:
-        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True,
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, encoding="utf-8",
                               timeout=timeout, errors="replace")
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"Compile timed out after {timeout}s"}

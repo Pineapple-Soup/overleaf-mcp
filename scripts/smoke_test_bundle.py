@@ -28,7 +28,7 @@ PID = "5ca1ab1e5ca1ab1e5ca1ab1e"
 def git(*args: str, cwd: Path | None = None) -> None:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-    subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True,
+    subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args], cwd=cwd, check=True,
                    capture_output=True, env=env)
 
 

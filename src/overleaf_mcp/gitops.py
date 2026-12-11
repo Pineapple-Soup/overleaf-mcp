@@ -82,7 +82,9 @@ class Git:
                 cwd=cwd,
                 env=self._env(),
                 capture_output=True,
-                text=True,
+                # git emits UTF-8 (paths, messages); the locale default is cp1252 on Windows.
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 input=input,
             )
