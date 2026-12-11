@@ -51,7 +51,7 @@ def env(tmp_path: Path):
     sh("add", "-A", cwd=seed)
     sh("commit", "-m", "Initial", cwd=seed)
     sh("push", "origin", "master", cwd=seed)
-    cfg = Config(token="secret-token", git_base_url=f"file://{remotes}",
+    cfg = Config(token="secret-token", git_base_url=remotes.as_uri(),
                  workspace=tmp_path / "ws" / "projects", author_name="Claude",
                  author_email="c@example.com", network_timeout=30, compile_timeout=60)
     ws = Workspace(cfg)
@@ -217,7 +217,7 @@ def test_mirror(env, tmp_path):
     mirror = tmp_path / "mirror.git"
     sh("init", "--bare", str(mirror))
     ws.checkpoint("paper", "v1")
-    ws.set_mirror("paper", f"file://{mirror}")
+    ws.set_mirror("paper", mirror.as_uri())
     ws.push_mirror("paper")
     assert "v1" in sh("tag", cwd=mirror)
     assert "Initial" in sh("log", "--format=%s", "master", cwd=mirror)

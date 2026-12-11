@@ -64,7 +64,7 @@ async def run(bundle: Path) -> None:
             "user_config.overleaf_git_token": "olp_smoke_test",
             # Override git_url to point at the local stand-in; leave the other optional
             # settings unfilled.
-            "user_config.git_url": f"file://{remotes}",
+            "user_config.git_url": remotes.as_uri(),
             "user_config.workspace": str(tmp / "Documents" / "Overleaf"),
         }
         cfg = manifest["server"]["mcp_config"]

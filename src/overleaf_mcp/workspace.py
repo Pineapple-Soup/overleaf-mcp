@@ -7,13 +7,15 @@ directly. ``server.py`` exposes these methods as MCP tools.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import re
 import shutil
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import latex
+from . import latex, textio
 from .config import Config
 from .gitops import Git, GitError
 
@@ -41,8 +43,24 @@ def parse_project_ref(value: str) -> str:
     )
 
 
+def _locked(method):
+    """Serialize operations on one project.
+
+    The MCP SDK runs tools in worker threads and Claude often calls tools in parallel; two
+    git commands on one repository at once fail on ``index.lock`` or interleave state.
+    The lock is re-entrant, so e.g. ``push`` can call ``sync`` and ``commit``.
+    """
+    @functools.wraps(method)
+    def wrapper(self, project, *args, **kwargs):
+        with self._lock_for(project):
+            return method(self, project, *args, **kwargs)
+    return wrapper
+
+
 class Workspace:
     def __init__(self, config: Config, git: Git | None = None):
+        self._locks: dict[str, threading.RLock] = {}
+        self._locks_guard = threading.Lock()
         self.config = config
         self.git = git or Git(config)
         self.root = config.workspace
@@ -53,13 +71,20 @@ class Workspace:
     # ============================================================ registry
     def _load_registry(self) -> dict[str, dict]:
         if self.registry_path.exists():
-            return json.loads(self.registry_path.read_text())
+            return json.loads(textio.read_text(self.registry_path))
         return {}
 
     def _save_registry(self, reg: dict[str, dict]) -> None:
-        tmp = self.registry_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(reg, indent=2, sort_keys=True))
-        tmp.replace(self.registry_path)
+        with self._locks_guard:
+            textio.write(self.registry_path, json.dumps(reg, indent=2, sort_keys=True))
+
+    def _lock_for(self, project: str) -> threading.RLock:
+        try:
+            key = self._load_registry().get(project, {}).get("id") or parse_project_ref(project)
+        except (WorkspaceError, ValueError, OSError):
+            key = project
+        with self._locks_guard:
+            return self._locks.setdefault(key, threading.RLock())
 
     def _project_dir(self, project_id: str) -> Path:
         return self.root / project_id
@@ -104,6 +129,7 @@ class Workspace:
             })
         return out
 
+    @_locked
     def clone_project(self, project: str, alias: str | None = None) -> dict:
         pid = parse_project_ref(project)
         if alias is not None and not _ALIAS_RE.match(alias):
@@ -115,7 +141,7 @@ class Workspace:
                       "sync": self.sync(pid)}
         else:
             if path.exists():
-                shutil.rmtree(path)
+                textio.rmtree(path)
             self.git.run(["clone", self.remote_url(pid), str(path)], network=True)
             result = {"id": pid, "path": str(path), "cloned": True}
         if alias:
@@ -127,6 +153,7 @@ class Workspace:
         result["files"] = len(self.list_files(pid))
         return result
 
+    @_locked
     def remove_local_clone(self, project: str, force: bool = False) -> dict:
         pid, path = self.resolve(project)
         st = self.status(pid)
@@ -135,7 +162,7 @@ class Workspace:
                 "Local clone has unpushed work (uncommitted changes or commits not on Overleaf). "
                 "Push it first, or pass force=true to discard it."
             )
-        shutil.rmtree(path)
+        textio.rmtree(path)
         reg = {k: v for k, v in self._load_registry().items() if v["id"] != pid}
         self._save_registry(reg)
         return {"removed": str(path), "note": "The project on Overleaf is untouched."}
@@ -162,6 +189,7 @@ class Workspace:
             return b"\0" not in fh.read(8192)
 
     # ============================================================ files
+    @_locked
     def list_files(self, project: str, pattern: str | None = None) -> list[dict]:
         _, root = self.resolve(project)
         out = []
@@ -175,6 +203,7 @@ class Workspace:
                         "kind": "text" if self._is_text(p) else "binary"})
         return out
 
+    @_locked
     def read_file(self, project: str, path: str, start_line: int | None = None,
                   end_line: int | None = None, line_numbers: bool = True) -> str:
         _, root = self.resolve(project)
@@ -185,7 +214,7 @@ class Workspace:
             return f"[binary file {path}, {p.stat().st_size} bytes — not shown]"
         if p.stat().st_size > MAX_READ_BYTES and start_line is None:
             raise WorkspaceError(f"{path} is large; read it in parts with start_line/end_line.")
-        lines = p.read_text(errors="replace").splitlines()
+        lines = textio.read_text(p).splitlines()
         start = max(1, start_line or 1)
         end = min(len(lines), end_line or len(lines))
         chunk = lines[start - 1:end]
@@ -195,19 +224,25 @@ class Workspace:
         header = f"{path} (lines {start}-{end} of {len(lines)})\n" if (start > 1 or end < len(lines)) else ""
         return header + "\n".join(f"{i:>{width}}\t{l}" for i, l in enumerate(chunk, start))
 
+    @_locked
     def write_file(self, project: str, path: str, content: str) -> dict:
         _, root = self.resolve(project)
         p = self._safe_path(root, path)
         existed = p.exists()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content)
+        if p.is_dir():
+            raise WorkspaceError(f"{path} is a directory.")
+        textio.write(p, content, like=textio.read(p) if existed else None)
         return {"path": path, "created": not existed, "bytes": p.stat().st_size}
 
+    @_locked
     def edit_file(self, project: str, path: str, old_text: str, new_text: str,
                   replace_all: bool = False) -> dict:
         _, root = self.resolve(project)
         p = self._safe_path(root, path, must_exist=True)
-        text = p.read_text()
+        original = textio.read(p)
+        text = original.text
+        old_text = old_text.replace("\r\n", "\n")
+        new_text = new_text.replace("\r\n", "\n")
         count = text.count(old_text)
         if not old_text:
             raise WorkspaceError("old_text is empty.")
@@ -218,18 +253,21 @@ class Workspace:
                 f"old_text occurs {count} times in {path}; add surrounding context to make it "
                 "unique, or set replace_all=true."
             )
-        p.write_text(text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1))
+        textio.write(p, text.replace(old_text, new_text) if replace_all
+                     else text.replace(old_text, new_text, 1), like=original)
         return {"path": path, "replacements": count if replace_all else 1}
 
+    @_locked
     def delete_file(self, project: str, path: str) -> dict:
         _, root = self.resolve(project)
         p = self._safe_path(root, path, must_exist=True)
         if p.is_dir():
-            shutil.rmtree(p)
+            textio.rmtree(p)
         else:
             p.unlink()
         return {"deleted": path}
 
+    @_locked
     def move_file(self, project: str, src: str, dest: str) -> dict:
         _, root = self.resolve(project)
         s = self._safe_path(root, src, must_exist=True)
@@ -240,6 +278,7 @@ class Workspace:
         s.rename(d)
         return {"moved": src, "to": dest}
 
+    @_locked
     def import_file(self, project: str, source_path: str, dest: str) -> dict:
         """Copy a file from the local machine (e.g. a figure) into the project."""
         _, root = self.resolve(project)
@@ -251,6 +290,7 @@ class Workspace:
         shutil.copyfile(src, d)
         return {"path": dest, "bytes": d.stat().st_size}
 
+    @_locked
     def search(self, project: str, pattern: str, glob: str | None = None,
                regex: bool = False, ignore_case: bool = False, max_results: int = 100) -> list[dict]:
         _, root = self.resolve(project)
@@ -260,7 +300,7 @@ class Workspace:
         for f in self.list_files(project):
             if f["kind"] != "text" or (glob and not fnmatch.fnmatch(f["path"], glob)):
                 continue
-            for no, line in enumerate((root / f["path"]).read_text(errors="replace").splitlines(), 1):
+            for no, line in enumerate(textio.read_text(root / f["path"]).splitlines(), 1):
                 if rx.search(line):
                     hits.append({"file": f["path"], "line": no, "text": line.strip()[:300]})
                     if len(hits) >= max_results:
@@ -268,6 +308,7 @@ class Workspace:
         return hits
 
     # ============================================================ latex
+    @_locked
     def outline(self, project: str, main_file: str | None = None) -> dict:
         _, root = self.resolve(project)
         mains = latex.find_main_files(root)
@@ -277,6 +318,7 @@ class Workspace:
         o = latex.build_outline(root, main)
         return {"main_file": main, "other_main_candidates": mains[1:], **o.__dict__}
 
+    @_locked
     def compile(self, project: str, main_file: str | None = None, engine: str = "auto") -> dict:
         pid, root = self.resolve(project)
         mains = latex.find_main_files(root)
@@ -302,8 +344,9 @@ class Workspace:
     def _has_markers(path: Path) -> bool:
         if not path.is_file():
             return False
-        return bool(re.search(r"^(<<<<<<< |>>>>>>> |=======$)", path.read_text(errors="replace"), re.M))
+        return bool(re.search(r"^(<<<<<<< |>>>>>>> |=======$)", textio.read_text(path), re.M))
 
+    @_locked
     def status(self, project: str, fetch: bool = False) -> dict:
         pid, root = self.resolve(project)
         if fetch:
@@ -327,6 +370,7 @@ class Workspace:
                                         check=False).stdout.strip(),
         }
 
+    @_locked
     def commit(self, project: str, message: str, paths: list[str] | None = None) -> dict:
         _, root = self.resolve(project)
         if not message.strip():
@@ -351,6 +395,7 @@ class Workspace:
         stat = self.git.out(["show", "--stat", "--format=", "HEAD"], cwd=root).strip()
         return {"committed": True, "sha": sha, "stat": stat}
 
+    @_locked
     def sync(self, project: str, commit_message: str | None = None) -> dict:
         """Fetch from Overleaf and merge remote changes into the local clone."""
         _, root = self.resolve(project)
@@ -386,6 +431,7 @@ class Workspace:
         return {"ok": True, "updated": before != after, "changed_files": changed,
                 **{k: v for k, v in self.status(project).items() if k in ("ahead", "behind")}}
 
+    @_locked
     def abort_merge(self, project: str) -> dict:
         _, root = self.resolve(project)
         if not self._merging(root):
@@ -393,6 +439,7 @@ class Workspace:
         self.git.run(["merge", "--abort"], cwd=root)
         return {"aborted": True}
 
+    @_locked
     def push(self, project: str, commit_message: str | None = None) -> dict:
         """Commit (optionally), merge in remote changes, and push to Overleaf."""
         _, root = self.resolve(project)
@@ -421,6 +468,7 @@ class Workspace:
             raise WorkspaceError(f"Push to Overleaf failed: {res.stderr.strip()}")
         raise WorkspaceError("Push kept being rejected; try again.")
 
+    @_locked
     def diff(self, project: str, ref: str | None = None, ref2: str | None = None,
              path: str | None = None, stat_only: bool = False, word_diff: bool = False) -> str:
         """Diff working tree vs HEAD (default), vs ref, or ref..ref2."""
@@ -454,6 +502,7 @@ class Workspace:
             raise WorkspaceError(f"Unknown commit/ref {ref!r}. Use log to find commit ids.")
         return ref
 
+    @_locked
     def log(self, project: str, path: str | None = None, limit: int = 20) -> list[dict]:
         _, root = self.resolve(project)
         args = ["log", f"-n{max(1, min(limit, 200))}", "--format=%h%x1f%cI%x1f%an%x1f%s", "--shortstat"]
@@ -469,6 +518,7 @@ class Workspace:
                 entries[-1]["stat"] = line.strip()
         return entries
 
+    @_locked
     def show_file_at(self, project: str, path: str, ref: str) -> str:
         _, root = self.resolve(project)
         self._safe_path(root, path)
@@ -478,6 +528,7 @@ class Workspace:
             raise WorkspaceError(f"{path} does not exist at {ref}.")
         return res.stdout
 
+    @_locked
     def restore_file(self, project: str, path: str, ref: str = "HEAD") -> dict:
         """Restore a file's content from a commit (default: discard uncommitted edits)."""
         _, root = self.resolve(project)
@@ -486,6 +537,7 @@ class Workspace:
         self.git.run(["restore", f"--source={ref}", "--staged", "--worktree", "--", path], cwd=root)
         return {"restored": path, "from": ref, "note": "Change is uncommitted; commit to keep it."}
 
+    @_locked
     def revert_commit(self, project: str, sha: str) -> dict:
         _, root = self.resolve(project)
         sha = self._check_ref(root, sha)
@@ -498,6 +550,7 @@ class Workspace:
         return {"reverted": sha, "new_commit": self.git.out(["rev-parse", "--short", "HEAD"], cwd=root).strip(),
                 "note": "Revert is committed locally; push to send it to Overleaf."}
 
+    @_locked
     def checkpoint(self, project: str, name: str, message: str | None = None) -> dict:
         """Create a named local tag (a restore point). Overleaf ignores tags; mirrors keep them."""
         _, root = self.resolve(project)
@@ -506,6 +559,7 @@ class Workspace:
         self.git.run(["tag", "-a", name, "-m", message or name], cwd=root)
         return {"checkpoint": name, "sha": self.git.out(["rev-parse", "--short", "HEAD"], cwd=root).strip()}
 
+    @_locked
     def list_checkpoints(self, project: str) -> list[dict]:
         _, root = self.resolve(project)
         out = self.git.out(["tag", "-l", "--sort=-creatordate",
@@ -514,6 +568,7 @@ class Workspace:
         return [dict(zip(("name", "sha", "date", "message"), l.split("\x1f"))) for l in out.splitlines() if l]
 
     # ============================================================ mirror (e.g. GitHub)
+    @_locked
     def set_mirror(self, project: str, url: str | None) -> dict:
         _, root = self.resolve(project)
         exists = "mirror" in self.git.out(["remote"], cwd=root).split()
@@ -526,6 +581,7 @@ class Workspace:
         self.git.run(["remote", "set-url" if exists else "add", "mirror", url], cwd=root)
         return {"mirror": url}
 
+    @_locked
     def push_mirror(self, project: str) -> dict:
         _, root = self.resolve(project)
         if "mirror" not in self.git.out(["remote"], cwd=root).split():

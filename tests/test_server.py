@@ -38,7 +38,7 @@ def remote(tmp_path: Path) -> Path:
 def test_stdio_roundtrip(remote: Path, tmp_path: Path):
     params = StdioServerParameters(
         command=sys.executable, args=["-m", "overleaf_mcp"],
-        env={**os.environ, "OVERLEAF_GIT_URL": f"file://{remote}",
+        env={**os.environ, "OVERLEAF_GIT_URL": remote.as_uri(),
              "OVERLEAF_WORKSPACE": str(tmp_path / "ws" / "projects")},
     )
 

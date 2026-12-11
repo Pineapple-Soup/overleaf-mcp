@@ -42,6 +42,11 @@ class Git:
         extra: list[tuple[str, str]] = [
             # Never sign or run hooks from a user's global config on these commits.
             ("commit.gpgsign", "false"),
+            # Report non-ASCII file names verbatim instead of as "caf\303\251.tex".
+            ("core.quotepath", "false"),
+            # Store and check out files byte-for-byte; Git for Windows otherwise converts
+            # LF to CRLF on checkout, so every edited line would change ending.
+            ("core.autocrlf", "false"),
         ]
         if self.config.token and self.config.git_base_url.startswith("http"):
             basic = base64.b64encode(f"git:{self.config.token}".encode()).decode()

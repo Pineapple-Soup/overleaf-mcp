@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import textio
+
 TEXT_EXTS = {
     ".tex", ".bib", ".cls", ".sty", ".bst", ".bbx", ".cbx", ".txt", ".md", ".csv",
     ".tikz", ".pgf", ".dat", ".ltx", ".latexmkrc", ".def", ".cfg", ".clo", ".dtx",
@@ -60,7 +62,7 @@ def find_main_files(root: Path) -> list[str]:
         if ".git" in path.parts:
             continue
         try:
-            text = path.read_text(errors="replace")
+            text = textio.read_text(path)
         except OSError:
             continue
         if any(strip_comment(l).lstrip().startswith("\\documentclass") for l in text.splitlines()):
@@ -106,7 +108,7 @@ def build_outline(root: Path, main: str) -> Outline:
         seen.add(path)
         rel = path.relative_to(root_r).as_posix()
         try:
-            lines = path.read_text(errors="replace").splitlines()
+            lines = textio.read_text(path).splitlines()
         except OSError:
             return
         for no, raw in enumerate(lines, 1):
@@ -219,7 +221,7 @@ def compile_document(root: Path, main: str, outdir: Path, engine: str, timeout: 
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"Compile timed out after {timeout}s"}
     log_path = outdir / f"{stem}.log"
-    log = log_path.read_text(errors="replace") if log_path.exists() else proc.stdout
+    log = textio.read_text(log_path) if log_path.exists() else proc.stdout
     pdf = outdir / f"{stem}.pdf"
     result = {
         "ok": proc.returncode == 0 and pdf.exists(),
