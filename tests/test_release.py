@@ -51,3 +51,16 @@ def test_release_check_rejects_mismatched_tag():
     res = subprocess.run([sys.executable, "scripts/release_check.py", "v99.0.0"], cwd=ROOT,
                          capture_output=True, text=True)
     assert res.returncode == 1 and "tag is 99.0.0" in res.stdout
+
+
+def test_tool_descriptions_have_no_docstring_indentation(tmp_path):
+    """Descriptions must be identical on every Python (3.13 changed docstring handling)."""
+    import asyncio
+
+    from overleaf_mcp.server import build_server
+
+    cfg = Config(token=None, git_base_url="https://git.overleaf.com", workspace=tmp_path / "ws",
+                 author_name="x", author_email="x", network_timeout=1, compile_timeout=1)
+    for tool in asyncio.run(build_server(cfg).list_tools()):
+        for line in tool.description.splitlines():
+            assert line == line.lstrip(), f"{tool.name}: indented line {line!r}"

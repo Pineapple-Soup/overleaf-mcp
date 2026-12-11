@@ -89,11 +89,11 @@
     },
     {
       "name": "commit",
-      "description": "Commit local edits (all, or only the given paths) with a message. Local only;         use push to send to Overleaf."
+      "description": "Commit local edits (all, or only the given paths) with a message. Local only; use push to send to Overleaf."
     },
     {
       "name": "compile",
-      "description": "Compile the document locally and report errors and warnings with file and line.         engine: auto, latexmk, latexmk-xelatex, latexmk-lualatex, tectonic, pdflatex, xelatex         or lualatex. Needs a local TeX installation; build files go outside the project."
+      "description": "Compile the document locally and report errors and warnings with file and line. engine: auto, latexmk, latexmk-xelatex, latexmk-lualatex, tectonic, pdflatex, xelatex or lualatex. Needs a local TeX installation; build files go outside the project."
     },
     {
       "name": "delete_file",
@@ -101,15 +101,15 @@
     },
     {
       "name": "diff",
-      "description": "Show changes. No refs: uncommitted edits vs last commit. ref: working tree vs that         commit. ref and ref2: between two commits. word_diff=true suits prose."
+      "description": "Show changes. No refs: uncommitted edits vs last commit. ref: working tree vs that commit. ref and ref2: between two commits. word_diff=true suits prose."
     },
     {
       "name": "edit_file",
-      "description": "Replace exact text in a file. old_text must match exactly once (include surrounding         lines to make it unique) unless replace_all=true."
+      "description": "Replace exact text in a file. old_text must match exactly once (include surrounding lines to make it unique) unless replace_all=true."
     },
     {
       "name": "import_file",
-      "description": "Copy a file from this computer (e.g. a figure or .bib file) into the project at         dest."
+      "description": "Copy a file from this computer (e.g. a figure or .bib file) into the project at dest."
     },
     {
       "name": "list_checkpoints",
@@ -117,15 +117,15 @@
     },
     {
       "name": "list_files",
-      "description": "List files in the project. pattern is an optional glob such as \"*.tex\" or         \"figures/*\"."
+      "description": "List files in the project. pattern is an optional glob such as \"*.tex\" or \"figures/*\"."
     },
     {
       "name": "list_projects",
-      "description": "List Overleaf projects cloned locally, with alias, id, last commit and whether         there are uncommitted edits."
+      "description": "List Overleaf projects cloned locally, with alias, id, last commit and whether there are uncommitted edits."
     },
     {
       "name": "log",
-      "description": "Commit history (newest first), optionally for one file. Edits made on Overleaf appear         as commits once synced."
+      "description": "Commit history (newest first), optionally for one file. Edits made on Overleaf appear as commits once synced."
     },
     {
       "name": "move_file",
@@ -133,11 +133,11 @@
     },
     {
       "name": "outline",
-      "description": "Document structure: sections with file and line, labels, \\input/\\include tree,         bibliography files and figures, following includes from the main file (auto-detected         by \\documentclass)."
+      "description": "Document structure: sections with file and line, labels, \\input/\\include tree, bibliography files and figures, following includes from the main file (auto-detected by \\documentclass)."
     },
     {
       "name": "push",
-      "description": "Send committed changes to Overleaf. Merges Overleaf's latest changes first; stops and         lists conflicts if they overlap. commit_message commits pending edits first."
+      "description": "Send committed changes to Overleaf. Merges Overleaf's latest changes first; stops and lists conflicts if they overlap. commit_message commits pending edits first."
     },
     {
       "name": "push_mirror",
@@ -145,15 +145,15 @@
     },
     {
       "name": "read_file",
-      "description": "Read a text file, optionally a line range. Line numbers are prefixed by default         (they are not part of the file)."
+      "description": "Read a text file, optionally a line range. Line numbers are prefixed by default (they are not part of the file)."
     },
     {
       "name": "remove_local_clone",
-      "description": "Delete the local clone (the Overleaf project is untouched). Refuses if there is         unpushed work unless force=true."
+      "description": "Delete the local clone (the Overleaf project is untouched). Refuses if there is unpushed work unless force=true."
     },
     {
       "name": "restore_file",
-      "description": "Restore a file to its content at ref. With the default ref (HEAD) this discards         uncommitted edits to that file."
+      "description": "Restore a file to its content at ref. With the default ref (HEAD) this discards uncommitted edits to that file."
     },
     {
       "name": "revert_commit",
@@ -161,11 +161,11 @@
     },
     {
       "name": "search",
-      "description": "Search text files for a string (or a regex when regex=true). glob limits the files,         e.g. \"*.tex\" or \"chapters/*.tex\"."
+      "description": "Search text files for a string (or a regex when regex=true). glob limits the files, e.g. \"*.tex\" or \"chapters/*.tex\"."
     },
     {
       "name": "set_mirror",
-      "description": "Set (or with no url, remove) a second git remote, e.g. a private GitHub repository,         used by push_mirror for backup. Uses this computer's own git credentials."
+      "description": "Set (or with no url, remove) a second git remote, e.g. a private GitHub repository, used by push_mirror for backup. Uses this computer's own git credentials."
     },
     {
       "name": "show_file_at",
@@ -173,15 +173,15 @@
     },
     {
       "name": "status",
-      "description": "Show uncommitted changes, commits not yet pushed (ahead), Overleaf commits not yet         pulled (behind) and merge conflicts. check_remote=true fetches from Overleaf first."
+      "description": "Show uncommitted changes, commits not yet pushed (ahead), Overleaf commits not yet pulled (behind) and merge conflicts. check_remote=true fetches from Overleaf first."
     },
     {
       "name": "sync",
-      "description": "Pull the latest changes from Overleaf and merge them into the local clone. If there         are uncommitted edits, pass commit_message to commit them first. Reports conflicts."
+      "description": "Pull the latest changes from Overleaf and merge them into the local clone. If there are uncommitted edits, pass commit_message to commit them first. Reports conflicts."
     },
     {
       "name": "write_file",
-      "description": "Create or overwrite a file with the full content given. Prefer edit_file for         changes to an existing file."
+      "description": "Create or overwrite a file with the full content given. Prefer edit_file for changes to an existing file."
     }
   ],
   "tools_generated": false,

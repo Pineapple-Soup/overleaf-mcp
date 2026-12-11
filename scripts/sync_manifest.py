@@ -31,7 +31,8 @@ def expected_manifest() -> dict:
     manifest = json.loads(MANIFEST.read_text())
     manifest["version"] = version
     manifest["tools"] = [
-        {"name": t.name, "description": (t.description or "").strip().split("\n\n")[0].replace("\n", " ")}
+        # First paragraph, whitespace collapsed, so the output is identical on every Python.
+        {"name": t.name, "description": " ".join((t.description or "").strip().split("\n\n")[0].split())}
         for t in sorted(tools, key=lambda t: t.name)
     ]
     return manifest

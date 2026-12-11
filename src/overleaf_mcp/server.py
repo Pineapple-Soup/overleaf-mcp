@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import inspect
 from typing import Any, Callable
 
 from mcp.server.mcpserver import MCPServer
@@ -56,7 +57,10 @@ def build_server(config: Config | None = None) -> MCPServer:
                     return fn(*args, **kwargs)
                 except (WorkspaceError, GitError) as exc:
                     raise ToolError(str(exc)) from exc
-            return mcp.tool(annotations=annotations)(wrapper)
+            # cleandoc gives the same description on every Python version (3.13+ strips
+            # docstring indentation at compile time; earlier versions keep it).
+            return mcp.tool(annotations=annotations,
+                            description=inspect.cleandoc(fn.__doc__ or ""))(wrapper)
         return deco
 
     # ------------------------------------------------------------- projects

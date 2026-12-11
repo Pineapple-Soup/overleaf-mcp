@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
 - Blank or unfilled configuration values are treated as unset, so optional extension
   settings left empty fall back to their defaults.
 - The server reports the package version instead of a hard-coded one.
+- Tool descriptions are cleaned of docstring indentation, so Claude (and the extension
+  manifest) see the same text on every Python version. Previously the manifest check failed
+  on Python 3.13.
 
 ## [0.1.0] - 2026-12-11
 
