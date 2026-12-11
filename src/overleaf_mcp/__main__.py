@@ -1,3 +1,4 @@
-from .server import main
+from overleaf_mcp.server import main
 
-main()
+if __name__ == "__main__":
+    main()

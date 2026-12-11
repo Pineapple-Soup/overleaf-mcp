@@ -48,7 +48,7 @@ class Workspace:
         self.root = config.workspace
         self.root.mkdir(parents=True, exist_ok=True)
         self.registry_path = self.root / "registry.json"
-        self.build_root = self.root.parent / "builds"
+        self.build_root = self.root / ".builds"
 
     # ============================================================ registry
     def _load_registry(self) -> dict[str, dict]:

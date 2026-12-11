@@ -1,0 +1,18 @@
+# Keep the bundle to what Claude Desktop needs to run the server.
+.venv/
+.git/
+.github/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+tests/
+scripts/
+assets/icon.svg
+.gitignore
+.mcpbignore
+CHANGELOG.md
+RELEASING.md
+SECURITY.md

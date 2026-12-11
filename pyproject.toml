@@ -1,14 +1,31 @@
 [project]
 name = "overleaf-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server that lets Claude read, edit, compile and version-control Overleaf LaTeX projects via Overleaf's git integration"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["mcp", "overleaf", "latex", "claude", "git"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing :: Markup :: LaTeX",
+]
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.0,<3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Pineapple-Soup/overleaf-mcp"
+Issues = "https://github.com/Pineapple-Soup/overleaf-mcp/issues"
+Changelog = "https://github.com/Pineapple-Soup/overleaf-mcp/blob/main/CHANGELOG.md"
 
 [project.scripts]
 overleaf-mcp = "overleaf_mcp.server:main"

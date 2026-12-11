@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from . import __version__
 from .config import Config
 from .gitops import GitError
 from .workspace import Workspace, WorkspaceError
@@ -44,7 +45,7 @@ REMOTE_READ = ToolAnnotations(read_only_hint=False, destructive_hint=False, idem
 def build_server(config: Config | None = None) -> MCPServer:
     config = config or Config.from_env()
     ws = Workspace(config)
-    mcp = MCPServer("overleaf", instructions=INSTRUCTIONS, version="0.1.0")
+    mcp = MCPServer("overleaf", instructions=INSTRUCTIONS, version=__version__)
 
     def tool(annotations: ToolAnnotations):
         """Register a tool, turning expected failures into clean tool errors."""

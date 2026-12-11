@@ -83,6 +83,11 @@ class Git:
             )
         except subprocess.TimeoutExpired as exc:
             raise GitError(f"git {args[0]} timed out after {timeout}s") from exc
+        except FileNotFoundError as exc:
+            raise GitError(
+                "git is not installed or not on PATH. Install it from https://git-scm.com "
+                "(on macOS, running `xcode-select --install` also works), then restart Claude."
+            ) from exc
         result = GitResult(proc.returncode, self._redact(proc.stdout), self._redact(proc.stderr))
         if check and proc.returncode != 0:
             msg = (result.stderr or result.stdout).strip()

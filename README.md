@@ -8,6 +8,9 @@ machine, Claude edits the local copy, and nothing reaches Overleaf until Claude 
 Every change is a git commit, so you get full history, diffs, restore points and reverts,
 and edits your collaborators make in the Overleaf editor are merged in, not overwritten.
 
+> **Unofficial.** This is a community project. It is not affiliated with or endorsed by
+> Overleaf. It needs an Overleaf plan that includes Git integration.
+
 ## Why the git bridge
 
 Overleaf has no public REST API. The options, as researched:
@@ -48,32 +51,50 @@ confirmation on the ones that change Overleaf.
 
 ## Install
 
-Requires Python ≥ 3.11 and git. For `compile`, a local TeX distribution (TeX Live,
-MacTeX, MiKTeX) or [tectonic](https://tectonic-typesetting.github.io); without one,
-everything else works and Overleaf still compiles after you push.
+You need:
+
+- An Overleaf plan with **Git integration**, and a Git token: Overleaf → *Account
+  Settings* → *Git integration* → *Generate token*. Copy it once; it starts with `olp_`.
+- **git** on your computer (macOS: `xcode-select --install`; Windows:
+  [Git for Windows](https://git-scm.com/download/win)).
+- Optional, for `compile`: a TeX distribution (TeX Live, MacTeX, MiKTeX) or
+  [tectonic](https://tectonic-typesetting.github.io). Without one, everything else works
+  and Overleaf still compiles after you push.
+
+### Claude Desktop (one-click extension)
+
+1. Download `overleaf-mcp-X.Y.Z.mcpb` from the
+   [latest release](https://github.com/Pineapple-Soup/overleaf-mcp/releases/latest).
+2. In Claude Desktop: *Settings* → *Extensions* → *Advanced settings* → *Install
+   Extension…*, and pick the file.
+3. Paste your Overleaf Git token when asked. Optionally choose the folder for your
+   projects (default `Documents/Overleaf`) and the name to put on Claude's commits.
+
+Claude Desktop installs Python and the dependencies itself using uv. To update, install the
+newer `.mcpb` the same way.
+
+To check a download, compare it with `SHA256SUMS.txt` from the same release, or verify its
+build provenance with the GitHub CLI:
+
+```bash
+gh attestation verify overleaf-mcp-X.Y.Z.mcpb --repo Pineapple-Soup/overleaf-mcp
+```
+
+### Claude Code
+
+Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/Pineapple-Soup/overleaf-mcp.git
-cd overleaf-mcp
-uv sync            # or: pip install -e .
-```
-
-### Get an Overleaf Git token
-
-Overleaf → *Account Settings* → *Git integration* → *Generate token*. Copy it once; it
-starts with `olp_`.
-
-### Add to Claude Code
-
-```bash
 claude mcp add overleaf \
   --env OVERLEAF_GIT_TOKEN=olp_xxxxxxxx \
-  -- uv --directory /path/to/overleaf-mcp run overleaf-mcp
+  -- uv --directory "$PWD/overleaf-mcp" run overleaf-mcp
 ```
 
-### Add to Claude Desktop
+### Claude Desktop (manual config)
 
-`claude_desktop_config.json`:
+If you'd rather not use the extension, add this to `claude_desktop_config.json`
+(*Settings* → *Developer* → *Edit Config*) after cloning the repository:
 
 ```json
 {
@@ -89,11 +110,14 @@ claude mcp add overleaf \
 
 ### Configuration
 
+The extension's settings map to these environment variables; set them directly for Claude
+Code or a manual config.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `OVERLEAF_GIT_TOKEN` | — | Overleaf Git authentication token (required for overleaf.com) |
 | `OVERLEAF_GIT_URL` | `https://git.overleaf.com` | Git bridge base URL; set it for Overleaf Server Pro |
-| `OVERLEAF_WORKSPACE` | `~/.overleaf-mcp/projects` | Where local clones live (builds go to the sibling `builds/`) |
+| `OVERLEAF_WORKSPACE` | `~/.overleaf-mcp/projects` | Where local clones live (compile output goes to `.builds/` inside it) |
 | `OVERLEAF_GIT_AUTHOR_NAME` / `_EMAIL` | `Claude (overleaf-mcp)` | Author of commits made by Claude |
 | `OVERLEAF_NETWORK_TIMEOUT` | `120` | Seconds for fetch/push/clone |
 | `OVERLEAF_COMPILE_TIMEOUT` | `300` | Seconds for a compile |
@@ -142,12 +166,17 @@ the Overleaf host and is never sent elsewhere). Checkpoints are pushed as tags.
 ## Development
 
 ```bash
+uv sync
 uv run pytest
 ```
 
 Tests run end-to-end against a local bare repository standing in for Overleaf (set via
 `OVERLEAF_GIT_URL=file://…`), including collaborator edits, merge conflicts, mirror
 backup, a real MCP stdio client session, and (when `latexmk` is installed) compiling.
+
+After changing tools, run `uv run python scripts/sync_manifest.py` so the extension
+manifest lists them (CI checks this). See [RELEASING.md](RELEASING.md) for publishing a
+release and [CHANGELOG.md](CHANGELOG.md) for history.
 
 ## License
 
