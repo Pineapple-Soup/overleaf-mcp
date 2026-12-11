@@ -118,6 +118,13 @@ def build_server(config: Config | None = None) -> MCPServer:
         lines to make it unique) unless replace_all=true."""
         return ws.edit_file(project, path, old_text, new_text, replace_all)
 
+    @tool(LOCAL_WRITE)
+    def multi_edit(project: str, path: str, edits: list[dict]) -> dict:
+        """Apply several exact-text replacements to one file in a single step. Each edit is
+        {"old_text": ..., "new_text": ..., "replace_all": false}; they apply in order, and if
+        any fails nothing is written."""
+        return ws.multi_edit(project, path, edits)
+
     @tool(LOCAL_DESTRUCTIVE)
     def delete_file(project: str, path: str) -> dict:
         """Delete a file or folder from the project (recoverable from history until pushed)."""
@@ -148,6 +155,46 @@ def build_server(config: Config | None = None) -> MCPServer:
         bibliography files and figures, following includes from the main file (auto-detected
         by \\documentclass)."""
         return ws.outline(project, main_file)
+
+    @tool(READ)
+    def check_document(project: str, main_file: str | None = None,
+                       include_info: bool = False) -> dict:
+        """Find problems without compiling: undefined or duplicate labels, citations missing
+        from the .bib, missing \\input files, images and bibliography files, unbalanced
+        \\begin/\\end, duplicate BibTeX keys. include_info=true also lists unused labels and
+        uncited entries. Use before pushing."""
+        return ws.check_document(project, main_file, include_info)
+
+    @tool(READ)
+    def read_section(project: str, title: str, main_file: str | None = None,
+                     line_numbers: bool = True) -> str:
+        """Read one section (with its subsections) by title, following \\input files. Cheaper
+        than reading whole files of a long document. Partial titles work if unambiguous."""
+        return ws.read_section(project, title, main_file, line_numbers)
+
+    @tool(READ)
+    def word_count(project: str, main_file: str | None = None) -> dict:
+        """Estimate words in the document body, the abstract and each section (excluding
+        math, commands, citations and comments)."""
+        return ws.word_count(project, main_file)
+
+    @tool(LOCAL_WRITE)
+    def rename_label(project: str, old: str, new: str) -> dict:
+        """Rename a \\label and update every \\ref, \\eqref, \\cref (etc.) that uses it,
+        across all .tex files."""
+        return ws.rename_label(project, old, new)
+
+    @tool(READ)
+    def bib_search(project: str, query: str | None = None, limit: int = 20) -> dict:
+        """Search the project's bibliography by words in the key, author, title, year or
+        venue (all words must match). No query lists entries, newest first."""
+        return ws.bib_search(project, query, limit)
+
+    @tool(LOCAL_WRITE)
+    def add_bib_entry(project: str, entry: str, bib_file: str | None = None) -> dict:
+        """Add one BibTeX entry (full @type{key, ...} text) to the project's .bib file.
+        Rejects keys that already exist. bib_file defaults to the one the document uses."""
+        return ws.add_bib_entry(project, entry, bib_file)
 
     @tool(LOCAL_WRITE)
     def compile(project: str, main_file: str | None = None, engine: str = "auto") -> dict:

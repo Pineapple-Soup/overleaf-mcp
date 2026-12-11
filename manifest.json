@@ -80,6 +80,18 @@
       "description": "Abandon an in-progress merge that has conflicts, returning to the pre-sync state."
     },
     {
+      "name": "add_bib_entry",
+      "description": "Add one BibTeX entry (full @type{key, ...} text) to the project's .bib file. Rejects keys that already exist. bib_file defaults to the one the document uses."
+    },
+    {
+      "name": "bib_search",
+      "description": "Search the project's bibliography by words in the key, author, title, year or venue (all words must match). No query lists entries, newest first."
+    },
+    {
+      "name": "check_document",
+      "description": "Find problems without compiling: undefined or duplicate labels, citations missing from the .bib, missing \\input files, images and bibliography files, unbalanced \\begin/\\end, duplicate BibTeX keys. include_info=true also lists unused labels and uncited entries. Use before pushing."
+    },
+    {
       "name": "checkpoint",
       "description": "Tag the current commit as a named restore point, e.g. \"submitted-v1\"."
     },
@@ -132,6 +144,10 @@
       "description": "Move or rename a file within the project."
     },
     {
+      "name": "multi_edit",
+      "description": "Apply several exact-text replacements to one file in a single step. Each edit is {\"old_text\": ..., \"new_text\": ..., \"replace_all\": false}; they apply in order, and if any fails nothing is written."
+    },
+    {
       "name": "outline",
       "description": "Document structure: sections with file and line, labels, \\input/\\include tree, bibliography files and figures, following includes from the main file (auto-detected by \\documentclass)."
     },
@@ -148,8 +164,16 @@
       "description": "Read a text file, optionally a line range. Line numbers are prefixed by default (they are not part of the file)."
     },
     {
+      "name": "read_section",
+      "description": "Read one section (with its subsections) by title, following \\input files. Cheaper than reading whole files of a long document. Partial titles work if unambiguous."
+    },
+    {
       "name": "remove_local_clone",
       "description": "Delete the local clone (the Overleaf project is untouched). Refuses if there is unpushed work unless force=true."
+    },
+    {
+      "name": "rename_label",
+      "description": "Rename a \\label and update every \\ref, \\eqref, \\cref (etc.) that uses it, across all .tex files."
     },
     {
       "name": "restore_file",
@@ -178,6 +202,10 @@
     {
       "name": "sync",
       "description": "Pull the latest changes from Overleaf and merge them into the local clone. If there are uncommitted edits, pass commit_message to commit them first. Reports conflicts."
+    },
+    {
+      "name": "word_count",
+      "description": "Estimate words in the document body, the abstract and each section (excluding math, commands, citations and comments)."
     },
     {
       "name": "write_file",

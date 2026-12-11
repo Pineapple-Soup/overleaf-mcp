@@ -15,7 +15,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import latex, textio
+from . import analysis, bibtex, latex, textio
 from .config import Config
 from .gitops import Git, GitError
 
@@ -258,6 +258,32 @@ class Workspace:
         return {"path": path, "replacements": count if replace_all else 1}
 
     @_locked
+    def multi_edit(self, project: str, path: str, edits: list[dict]) -> dict:
+        """Apply several exact-text edits to one file; all succeed or none are written."""
+        _, root = self.resolve(project)
+        p = self._safe_path(root, path, must_exist=True)
+        if not edits:
+            raise WorkspaceError("edits is empty.")
+        original = textio.read(p)
+        text = original.text
+        total = 0
+        for i, e in enumerate(edits, 1):
+            old = str(e.get("old_text", "")).replace("\r\n", "\n")
+            new = str(e.get("new_text", "")).replace("\r\n", "\n")
+            replace_all = bool(e.get("replace_all", False))
+            count = text.count(old) if old else 0
+            if count == 0:
+                raise WorkspaceError(f"Edit {i}: old_text not found in {path} (after applying "
+                                     f"edits 1-{i - 1}). Nothing was changed.")
+            if count > 1 and not replace_all:
+                raise WorkspaceError(f"Edit {i}: old_text occurs {count} times in {path}; add "
+                                     "context or set replace_all. Nothing was changed.")
+            text = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+            total += count if replace_all else 1
+        textio.write(p, text, like=original)
+        return {"path": path, "edits": len(edits), "replacements": total}
+
+    @_locked
     def delete_file(self, project: str, path: str) -> dict:
         _, root = self.resolve(project)
         p = self._safe_path(root, path, must_exist=True)
@@ -328,6 +354,123 @@ class Workspace:
         self._safe_path(root, main, must_exist=True)
         return {"main_file": main, **latex.compile_document(
             root, main, self.build_root / pid, engine, self.config.compile_timeout)}
+
+    def _main_file(self, root: Path, main_file: str | None) -> str:
+        mains = latex.find_main_files(root)
+        main = main_file or (mains[0] if mains else None)
+        if not main:
+            raise WorkspaceError("No file with \\documentclass found; pass main_file.")
+        self._safe_path(root, main, must_exist=True)
+        return main
+
+    @_locked
+    def check_document(self, project: str, main_file: str | None = None,
+                       include_info: bool = False) -> dict:
+        _, root = self.resolve(project)
+        return analysis.check(root, self._main_file(root, main_file), include_info)
+
+    @_locked
+    def read_section(self, project: str, title: str, main_file: str | None = None,
+                     line_numbers: bool = True) -> str:
+        _, root = self.resolve(project)
+        doc = analysis.walk(root, self._main_file(root, main_file))
+        try:
+            sec, end = analysis.find_section(doc, title)
+        except LookupError as exc:
+            raise WorkspaceError(str(exc)) from None
+        chunk = doc.lines[sec.index:end]
+        out: list[str] = []
+        current = None
+        for ln in chunk:
+            if ln.file != current:
+                out.append(f"--- {ln.file} (from line {ln.no})" if line_numbers else f"--- {ln.file}")
+                current = ln.file
+            out.append(f"{ln.no:>5}\t{ln.raw}" if line_numbers else ln.raw)
+        return "\n".join(out)
+
+    @_locked
+    def word_count(self, project: str, main_file: str | None = None) -> dict:
+        _, root = self.resolve(project)
+        main = self._main_file(root, main_file)
+        return {"main_file": main, **analysis.word_count(analysis.walk(root, main))}
+
+    @_locked
+    def rename_label(self, project: str, old: str, new: str) -> dict:
+        _, root = self.resolve(project)
+        old, new = old.strip(), new.strip()
+        if not new or re.search(r"[{}\\,%\s]", new):
+            raise WorkspaceError("New label must be non-empty, without spaces, commas, braces, % or \\.")
+        files = [f["path"] for f in self.list_files(project, "*.tex")]
+        texts = {f: textio.read(root / f) for f in files}
+        if any(re.search(r"\\label\s*\{" + re.escape(new) + r"\}", t.text) for t in texts.values()):
+            raise WorkspaceError(f"Label {new!r} already exists.")
+        if not any(re.search(r"\\label\s*\{" + re.escape(old) + r"\}", t.text) for t in texts.values()):
+            raise WorkspaceError(f"No \\label{{{old}}} found in the project.")
+        changed = {}
+        for f, tf in texts.items():
+            updated, n = analysis.rename_label_in_text(tf.text, old, new)
+            if n:
+                textio.write(root / f, updated, like=tf)
+                changed[f] = n
+        return {"renamed": old, "to": new, "files": changed,
+                "occurrences": sum(changed.values())}
+
+    # ---------------------------------------------------------------- bibliography
+    def _bib_targets(self, root: Path) -> list[str]:
+        try:
+            doc = analysis.walk(root, self._main_file(root, None))
+            files, _ = analysis._bib_files(doc)
+            if files:
+                return files
+        except WorkspaceError:
+            pass
+        return sorted(p.relative_to(root).as_posix() for p in root.rglob("*.bib")
+                      if ".git" not in p.parts)
+
+    @_locked
+    def bib_search(self, project: str, query: str | None = None, limit: int = 20) -> dict:
+        _, root = self.resolve(project)
+        files = self._bib_targets(root)
+        bib = analysis.load_bibliography(root, files)
+        words = (query or "").lower().split()
+        hits = []
+        for key, where in bib.items():
+            f, e = where[0]
+            hay = " ".join([key, *(bibtex.clean(v) for v in e.fields.values())]).lower()
+            if all(w in hay for w in words):
+                hits.append({**e.summary(), "file": f})
+        hits.sort(key=lambda h: (h.get("year", ""), h["key"]), reverse=True)
+        return {"bibliography_files": files, "total_entries": len(bib),
+                "matches": len(hits), "entries": hits[:max(1, min(limit, 200))]}
+
+    @_locked
+    def add_bib_entry(self, project: str, entry: str, bib_file: str | None = None) -> dict:
+        _, root = self.resolve(project)
+        parsed = bibtex.parse(entry)
+        if len(parsed) != 1:
+            raise WorkspaceError(f"entry must contain exactly one BibTeX entry (found {len(parsed)}).")
+        new = parsed[0]
+        targets = self._bib_targets(root)
+        existing = analysis.load_bibliography(root, targets)
+        if new.key in existing:
+            f, e = existing[new.key][0]
+            raise WorkspaceError(f"Key {new.key!r} already exists in {f}:{e.line}.")
+        target = bib_file or (targets[0] if targets else None)
+        if not target:
+            raise WorkspaceError("The project has no .bib file; pass bib_file (e.g. references.bib) "
+                                 "and add \\bibliography{references} to the document.")
+        if not target.endswith(".bib"):
+            raise WorkspaceError("bib_file must end in .bib")
+        p = self._safe_path(root, target)
+        if p.exists():
+            tf = textio.read(p)
+            text = tf.text.rstrip("\n") + "\n\n" + new.raw.strip() + "\n"
+            textio.write(p, text.lstrip("\n"), like=tf)
+        else:
+            textio.write(p, new.raw.strip() + "\n")
+        return {"added": new.key, "file": target, "type": new.type,
+                "note": None if target in targets else
+                "This .bib file is not referenced by the document yet."}
 
     # ============================================================ version control
     def _branch(self, root: Path) -> str:
