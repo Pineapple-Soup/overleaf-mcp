@@ -39,19 +39,25 @@ constraints, which this server is designed around:
 
 | Area | Tools |
 |---|---|
-| Projects | `clone_project`, `list_projects`, `status`, `remove_local_clone` |
-| Files | `list_files`, `read_file`, `edit_file`, `write_file`, `move_file`, `delete_file`, `import_file`, `search` |
-| LaTeX | `outline` (sections, labels, `\input`/`\include` tree, bibliographies, figures), `compile` (local latexmk/tectonic/pdflatex with errors mapped to file:line) |
-| Sync | `sync` (pull + merge), `commit`, `push`, `abort_merge` |
+| Projects | `clone_project`, `list_projects`, `status`, `remove_local_clone`, `check_setup` (diagnoses git, token, Overleaf access, LaTeX) |
+| Files | `list_files`, `read_file`, `edit_file`, `multi_edit` (several edits, all or nothing), `write_file`, `move_file`, `delete_file`, `import_file`, `search` |
+| Reading LaTeX | `outline` (sections, labels, `\input` tree, bibliographies, figures), `read_section` (one section by title), `word_count` (per section and abstract) |
+| Checking | `check_document` (undefined references and citations, duplicate labels, missing files and images, unbalanced environments — no TeX needed), `compile` (local latexmk/tectonic/pdflatex, errors mapped to file:line), `view_page` (see a rendered page of the PDF, a PDF figure or an image) |
+| References | `bib_search`, `add_bib_entry` (rejects duplicate keys), `rename_label` (updates every `\ref`/`\cref`) |
+| Sync | `sync` (pull + merge; lists incoming commits), `commit`, `push`, `abort_merge` |
 | History | `log`, `diff` (working tree, or any two commits; `word_diff` for prose), `show_file_at`, `restore_file`, `revert_commit`, `checkpoint`, `list_checkpoints` |
 | Backup | `set_mirror`, `push_mirror` (e.g. to a private GitHub repo) |
+
+**Prompts** (slash commands in Claude Desktop and Claude Code): `proofread`,
+`fix_compile_errors`, `review_changes` (what collaborators changed since your last sync) and
+`presubmission_check`.
 
 Tools carry MCP annotations (read-only / destructive / open-world) so clients can ask for
 confirmation on the ones that change Overleaf.
 
 ## Install
 
-You need:
+Works on macOS, Windows and Linux (CI tests all three). You need:
 
 - An Overleaf plan with **Git integration**, and a Git token: Overleaf → *Account
   Settings* → *Git integration* → *Generate token*. Copy it once; it starts with `olp_`.
@@ -132,9 +138,13 @@ Ask Claude things like:
 - "What did my co-author change on Overleaf since yesterday?" (`sync` + `log` + `diff`)
 - "Checkpoint this as *submitted-v1* and back it up to my GitHub repo."
 - "Undo the change to the related-work section from two commits ago."
+- "Are there any broken references or missing citations? Fix them."
+- "Add this BibTeX entry and cite it in the introduction."
+- "Compile and show me page 3: does the table fit?"
 
-Typical flow Claude follows: `sync` → `outline`/`search`/`read_file` → `edit_file` →
-`compile` → `diff` → `commit` → `push`.
+Typical flow Claude follows: `sync` → `outline`/`read_section`/`search` → `edit_file` or
+`multi_edit` → `check_document` (and `compile` + `view_page` if TeX is installed) → `diff` →
+`commit` → `push`.
 
 ### Conflicts
 

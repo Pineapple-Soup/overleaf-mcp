@@ -20,10 +20,16 @@ Edit Overleaf LaTeX projects through local git clones of Overleaf's git bridge.
 
 Workflow:
 1. clone_project once per project (give it a short alias). list_projects shows what is cloned.
-2. Before editing, call sync to pull changes collaborators made on Overleaf.
-3. Explore with outline (document structure from the main .tex file), list_files, search, read_file.
-4. Change files with edit_file (exact-text replacement; preferred) or write_file.
-5. Optionally compile locally to check for LaTeX errors (needs a TeX install).
+   If anything fails to connect, run check_setup.
+2. Before editing, call sync to pull changes collaborators made on Overleaf (it lists the
+   incoming commits).
+3. Explore with outline (structure), read_section (one section by title), search,
+   list_files and read_file. bib_search finds references.
+4. Change files with edit_file or multi_edit (exact-text replacement; preferred) or
+   write_file. add_bib_entry and rename_label handle bibliography and labels safely.
+5. Verify: check_document finds undefined references/citations and missing files without
+   compiling; compile (needs a local TeX install) reports errors by file and line; view_page
+   shows a rendered page so you can check figures and layout; word_count gives lengths.
 6. Review with diff, then commit with a clear message, then push to send it to Overleaf.
    Nothing reaches Overleaf until push. push merges remote edits first; if it reports
    conflicts, edit the listed files to resolve the markers, commit, and push again.

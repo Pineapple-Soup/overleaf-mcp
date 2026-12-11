@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- `check_document`: finds undefined or duplicate labels, citations missing from the
+  bibliography, missing `\input` files, images and `.bib` files, unbalanced environments
+  and duplicate BibTeX keys, without needing a TeX installation.
+- `read_section`: read one section (and its subsections) by title, across `\input` files.
+- `word_count`: word counts for the document body, the abstract and each section.
+- `multi_edit`: several exact-text edits to one file in one call; all apply or none do.
+- `rename_label`: rename a label and update every `\ref`, `\eqref`, `\cref` (including
+  lists and `\crefrange`) across the project.
+- `bib_search` and `add_bib_entry` (refuses duplicate keys).
+- `view_page`: render a page of the compiled PDF, or of a PDF figure or image in the
+  project, so Claude can see layout, figures and tables. No system tools needed.
+- `check_setup`: diagnoses git, the Overleaf token and access, LaTeX and the workspace,
+  with a fix for each problem.
+- Prompts (slash commands): `proofread`, `fix_compile_errors`, `review_changes`,
+  `presubmission_check`.
+- `sync` lists the incoming commits (author, date, message) from Overleaf.
+
+### Fixed
+- Windows: files were read and written in the system code page and with CRLF line
+  endings, so editing one line rewrote the whole file and could corrupt non-ASCII text.
+  Files now keep their encoding and line endings, and writes are atomic.
+- Windows: non-ASCII file names from git were garbled, breaking `status`, `commit` with
+  paths and conflict lists.
+- Non-ASCII file names were reported in git's quoted form (`"caf\303\251.tex"`).
+- Parallel tool calls could run git commands on one project at the same time and fail;
+  operations on a project are now serialized.
+- Deleting a local clone failed on Windows (read-only git objects).
+
+### Changed
+- CI runs the tests and the extension smoke test on macOS, Windows and Linux.
+- New dependencies: `pypdfium2` and `pillow` (for `view_page`).
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
@@ -37,6 +72,7 @@ All notable changes to this project are documented here. The format follows
   edit, search, outline, local compile, sync/commit/push with conflict handling, history,
   diff, restore, revert, checkpoints and mirror backup.
 
-[Unreleased]: https://github.com/Pineapple-Soup/overleaf-mcp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Pineapple-Soup/overleaf-mcp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Pineapple-Soup/overleaf-mcp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Pineapple-Soup/overleaf-mcp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Pineapple-Soup/overleaf-mcp/releases/tag/v0.1.0

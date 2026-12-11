@@ -2,9 +2,9 @@
   "manifest_version": "0.4",
   "name": "overleaf-mcp",
   "display_name": "Overleaf (Git)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Read, edit, compile and version-control your Overleaf LaTeX projects through Overleaf's Git integration.",
-  "long_description": "Lets Claude work on your Overleaf projects. Each project is cloned to your computer through Overleaf's official Git integration; Claude edits the local copy and nothing reaches Overleaf until it pushes. Edits collaborators make on Overleaf are merged in, conflicts are reported rather than overwritten, and every change is a git commit you can diff, restore or revert.\n\n**Requirements**\n- An Overleaf plan that includes Git integration, and a Git authentication token (Overleaf → Account Settings → Git integration).\n- `git` installed on your computer.\n- Optional: a TeX distribution (TeX Live, MacTeX, MiKTeX) or tectonic, for local compile.\n\nThis is an unofficial, community project and is not affiliated with or endorsed by Overleaf.",
+  "long_description": "Lets Claude work on your Overleaf projects. Each project is cloned to your computer through Overleaf's official Git integration; Claude edits the local copy and nothing reaches Overleaf until it pushes. Edits collaborators make on Overleaf are merged in, conflicts are reported rather than overwritten, and every change is a git commit you can diff, restore or revert.\n\nClaude can also check documents for broken references, missing citations and missing files without compiling, read and word-count sections, manage the bibliography, rename labels safely, and look at rendered pages and figures. Built-in prompts cover proofreading, fixing compile errors, reviewing collaborators' changes and pre-submission checks.\n\n**Requirements**\n- An Overleaf plan that includes Git integration, and a Git authentication token (Overleaf → Account Settings → Git integration).\n- `git` installed on your computer.\n- Optional: a TeX distribution (TeX Live, MacTeX, MiKTeX) or tectonic, for local compile.\n\nThis is an unofficial, community project and is not affiliated with or endorsed by Overleaf.",
   "author": {
     "name": "Pineapple-Soup",
     "url": "https://github.com/Pineapple-Soup"

@@ -39,6 +39,10 @@ def make_remote(tmp: Path) -> Path:
     git("clone", str(remotes / PID), str(seed))
     (seed / "main.tex").write_text(
         "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nDraft.\n\\end{document}\n")
+    # A tiny 2x1 PNG (red, blue), written as bytes so this script needs no imaging library.
+    (seed / "fig.png").write_bytes(bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000020000000108020000007b40e8dd"
+        "0000000d49444154789c63f8cf0004ff01070001ffe2239e590000000049454e44ae426082"))
     git("add", "-A", cwd=seed)
     git("commit", "-m", "init", cwd=seed)
     git("push", "origin", "master", cwd=seed)
@@ -87,6 +91,12 @@ async def run(bundle: Path) -> None:
 
             await call("clone_project", project=f"https://www.overleaf.com/project/{PID}", alias="p")
             assert "Intro" in await call("outline", project="p")
+            checked = json.loads(await call("check_document", project="p"))
+            assert checked["counts"]["error"] == 0, checked
+            # view_page exercises the native PDFium/Pillow wheels installed with the bundle.
+            res = await s.call_tool("view_page", {"project": "p", "path": "fig.png"})
+            assert not res.is_error, res.content[0].text
+            assert [c.type for c in res.content] == ["text", "image"], res.content
             await call("edit_file", project="p", path="main.tex", old_text="Draft.", new_text="Final.")
             pushed = json.loads(await call("push", project="p", commit_message="smoke test"))
             assert pushed["pushed"] is True
@@ -94,7 +104,8 @@ async def run(bundle: Path) -> None:
             author = json.loads(await call("log", project="p", limit=1))["author"]
             assert author == "Claude (overleaf-mcp)", f"unfilled author_name leaked: {author!r}"
         assert (tmp / "Documents" / "Overleaf" / PID / "main.tex").exists()
-        print(f"OK: {bundle.name} v{manifest['version']}, {len(names)} tools, clone/edit/push work")
+        print(f"OK: {bundle.name} v{manifest['version']}, {len(names)} tools; clone, check, "
+              "view_page, edit and push work")
 
 
 if __name__ == "__main__":

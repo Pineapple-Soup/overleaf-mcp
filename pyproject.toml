@@ -1,6 +1,6 @@
 [project]
 name = "overleaf-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "MCP server that lets Claude read, edit, compile and version-control Overleaf LaTeX projects via Overleaf's git integration"
 readme = "README.md"
 license = "MIT"
